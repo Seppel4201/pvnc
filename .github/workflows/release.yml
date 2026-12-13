@@ -80,7 +80,8 @@ jobs:
       # "pvnc-release-v1\n<tag>\n<asset>\n<sha256>\n" (see crates/pvnc-update).
       - name: Sign program files
         env:
-          SIGNING_KEY: ${{ secrets.PVNC_SIGNING_KEY }}
+          # PENCE is the name the maintainer's secret was first saved under.
+          SIGNING_KEY: ${{ secrets.PVNC_SIGNING_KEY || secrets.PENCE }}
         run: |
           if [ -z "$SIGNING_KEY" ]; then
             echo "::error::Secret PVNC_SIGNING_KEY fehlt: ohne Signatur gibt es keine Selbst-Updates."
