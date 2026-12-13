@@ -152,7 +152,7 @@ mod tests {
                 sent_us: 123_456,
             },
             Control::SessionError {
-                message: "Keine Berechtigung".into(),
+                message: "Permission denied".into(),
             },
             Control::Clipboard {
                 text: "Grüße".into(),

@@ -30,7 +30,7 @@ impl H264Decoder {
             MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup")?;
             let mft: IMFTransform =
                 CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)
-                    .context("H.264-Decoder fehlt")?;
+                    .context("H.264 decoder missing")?;
             if let Ok(attrs) = mft.GetAttributes() {
                 // Output each frame as soon as it is decoded (no reorder buffering).
                 let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
@@ -65,7 +65,7 @@ impl H264Decoder {
             loop {
                 let ty = match self.mft.GetOutputAvailableType(0, i) {
                     Ok(t) => t,
-                    Err(_) => bail!("Decoder bietet kein NV12 an"),
+                    Err(_) => bail!("decoder offers no NV12"),
                 };
                 if ty.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_NV12 {
                     self.mft.SetOutputType(0, &ty, 0).context("SetOutputType")?;

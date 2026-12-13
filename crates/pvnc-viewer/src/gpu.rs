@@ -78,13 +78,13 @@ impl Renderer {
                 ..Default::default()
             })
             .await
-            .context("keine passende Grafikkarte")?;
+            .context("no suitable graphics card")?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await?;
         // Log GPU validation errors instead of panicking the presenter thread.
         device.on_uncaptured_error(std::sync::Arc::new(|e| {
-            tracing::error!("GPU-Fehler: {e}");
+            tracing::error!("GPU error: {e}");
         }));
 
         let caps = surface.get_capabilities(&adapter);

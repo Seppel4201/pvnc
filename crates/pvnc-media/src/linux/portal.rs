@@ -75,7 +75,7 @@ impl Portal {
     pub fn open_remote(&self) -> Result<OwnedFd> {
         let (tx, rx) = oneshot::channel();
         self.send(Cmd::OpenRemote(tx));
-        rx.blocking_recv().context("Portal-Sitzung beendet")?
+        rx.blocking_recv().context("portal session ended")?
     }
 }
 
@@ -109,7 +109,7 @@ fn start() -> Result<Portal> {
     );
     ready_rx
         .recv_timeout(Duration::from_secs(300))
-        .context("keine Antwort vom Freigabe-Dialog")?
+        .context("no answer from the sharing dialog")?
 }
 
 struct Active {
@@ -151,7 +151,7 @@ async fn open_remote_desktop(cast: &Screencast) -> Result<Active> {
         )
         .await?
         .response()
-        .context("Freigabe von Maus/Tastatur abgelehnt")?;
+        .context("mouse/keyboard access refused")?;
     cast.select_sources(
         &session,
         SelectSourcesOptions::default()
@@ -161,19 +161,19 @@ async fn open_remote_desktop(cast: &Screencast) -> Result<Active> {
     )
     .await?
     .response()
-    .context("Bildschirmauswahl abgelehnt")?;
+    .context("screen selection refused")?;
     let started = remote
         .start(&session, None, Default::default())
         .await?
         .response()
-        .context("Bildschirmfreigabe abgelehnt")?;
+        .context("screen sharing refused")?;
     save_token("portal-token", started.restore_token());
     let stream = started
         .streams()
         .first()
-        .context("Portal hat keinen Bildschirm geliefert")?;
+        .context("the portal returned no screen")?;
     if !started.devices().contains(DeviceType::POINTER) {
-        tracing::warn!("Portal hat keine Maus freigegeben, Eingaben werden ignoriert");
+        tracing::warn!("the portal granted no mouse, input is ignored");
     }
     let (node, logical_size) = (stream.pipe_wire_node_id(), stream.size());
     Ok(Active {
@@ -199,17 +199,17 @@ async fn open_screencast(cast: Screencast) -> Result<Active> {
     )
     .await?
     .response()
-    .context("Bildschirmauswahl abgelehnt")?;
+    .context("screen selection refused")?;
     let started = cast
         .start(&session, None, Default::default())
         .await?
         .response()
-        .context("Bildschirmfreigabe abgelehnt")?;
+        .context("screen sharing refused")?;
     save_token("portal-token-view", started.restore_token());
     let stream = started
         .streams()
         .first()
-        .context("Portal hat keinen Bildschirm geliefert")?;
+        .context("the portal returned no screen")?;
     let (node, logical_size) = (stream.pipe_wire_node_id(), stream.size());
     Ok(Active {
         cast,
@@ -230,7 +230,7 @@ async fn setup() -> Result<Active> {
         // Only fall back when the desktop lacks the RemoteDesktop portal, not when the
         // user declined the dialog.
         Err(e) if is_missing_interface(&e) => {
-            tracing::warn!("Kein RemoteDesktop-Portal ({e:#}), nur Bildübertragung ohne Eingaben");
+            tracing::warn!("no RemoteDesktop portal ({e:#}), picture only without input");
             println!(
                 "Hinweis: Dieser Desktop erlaubt über das Portal keine Fernsteuerung. Das Bild \
                  wird übertragen, Maus und Tastatur des Viewers werden ignoriert."
@@ -263,7 +263,7 @@ async fn run(ready: std::sync::mpsc::SyncSender<Result<Portal>>) {
         node,
         ?logical_size,
         input = a.remote.is_some(),
-        "Wayland-Freigabe aktiv"
+        "Wayland sharing active"
     );
     let _ = ready.send(Ok(Portal {
         tx,
@@ -288,7 +288,7 @@ async fn run(ready: std::sync::mpsc::SyncSender<Result<Portal>>) {
             } => None,
         };
         let Some(cmd) = cmd else {
-            tracing::info!("Wayland-Freigabe beendet");
+            tracing::info!("Wayland sharing ended");
             break;
         };
         if let Cmd::OpenRemote(reply) = cmd {
@@ -297,7 +297,7 @@ async fn run(ready: std::sync::mpsc::SyncSender<Result<Portal>>) {
                 (None, Some(s)) => a.cast.open_pipe_wire_remote(s, Default::default()).await,
                 (None, None) => unreachable!(),
             }
-            .context("PipeWire-Verbindung vom Portal fehlgeschlagen");
+            .context("PipeWire connection from the portal failed");
             let failed = fd.is_err();
             let _ = reply.send(fd);
             if failed {
@@ -337,7 +337,7 @@ async fn run(ready: std::sync::mpsc::SyncSender<Result<Portal>>) {
             Cmd::OpenRemote(_) => unreachable!(),
         };
         if let Err(e) = res {
-            tracing::debug!("Portal-Eingabe fehlgeschlagen: {e}");
+            tracing::debug!("portal input failed: {e}");
         }
     }
     match (&a.remote, &a.cast_only) {

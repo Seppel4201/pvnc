@@ -150,7 +150,7 @@ impl State {
     fn update_title(&self) {
         let s = self.stats.lock().clone();
         let lost = if s.lost > 0 {
-            format!(" · {} verloren", s.lost)
+            format!(" · {} lost", s.lost)
         } else {
             String::new()
         };
@@ -185,7 +185,7 @@ impl ApplicationHandler for App {
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                tracing::error!("Fenster konnte nicht geöffnet werden: {e}");
+                tracing::error!("Could not open the window: {e}");
                 el.exit();
                 return;
             }
@@ -197,7 +197,7 @@ impl ApplicationHandler for App {
             match start_presenter(&window, video, opts.frames, events.clone(), redraw.clone()) {
                 Ok(p) => p,
                 Err(e) => {
-                    tracing::error!("Videoausgabe nicht verfügbar: {e:#}");
+                    tracing::error!("Video output not available: {e:#}");
                     el.exit();
                     return;
                 }
@@ -462,7 +462,7 @@ fn start_presenter(
                         }
                         Err(e) => {
                             if synced {
-                                tracing::warn!("Dekodierfehler, warte auf Keyframe: {e:#}");
+                                tracing::warn!("Decoding error, waiting for a keyframe: {e:#}");
                                 events(ViewerEvent::RequestKeyframe);
                             }
                             synced = false;
@@ -483,7 +483,7 @@ fn start_presenter(
         stop,
         thread: Some(thread),
     };
-    if let Err(e) = ready_rx.recv().context("Videoausgabe-Thread beendet")? {
+    if let Err(e) = ready_rx.recv().context("video output thread ended")? {
         presenter.shutdown();
         return Err(e);
     }

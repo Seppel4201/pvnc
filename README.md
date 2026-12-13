@@ -75,7 +75,7 @@ $env:PVNC_SHARE=1; irm https://seppel4201.github.io/pvnc/install.ps1 | iex
 curl -fsSL https://seppel4201.github.io/pvnc/install.sh | sh -s -- --share
 ```
 
-You don't have to look these up: the start window shows the right line for each system under *PVNC auf einem anderen Rechner installieren* (install PVNC on another computer), with a copy button.
+You don't have to look these up: the start window shows the right line for each system under *Install PVNC on another computer*, with a copy button.
 
 **Updates follow you.** When you connect with a newer PVNC, the computer you control updates itself to exactly your version. It only installs files that were built and signed by this repository's release workflow (Ed25519 signature over version, system and SHA-256; see [`crates/pvnc-update`](crates/pvnc-update/src/lib.rs)), never an older version. Turn it off with `"no_auto_update": true` in `settings.json`.
 
@@ -106,21 +106,20 @@ All versions are listed under [Releases](../../releases). Unpack and start `pvnc
 
 ## Connected in a minute
 
-**1. Start `pvnc` on both computers with a double-click.** The start window opens. On the computer you want to control, click **Freigabe starten** (start sharing).
+**1. Start `pvnc` on both computers with a double-click.** The start window opens. On the computer you want to control, click **Start sharing**.
 
-**2. On your computer:** The window lists every PVNC computer on the network (**Netzwerk scannen** scans again). Click **Verbinden** (connect) next to the computer you want, or enter its IP address by hand.
+**2. On your computer:** The window lists every PVNC computer on the network (**Scan network** scans again). Click **Connect** next to the computer you want, or enter its IP address by hand.
 
 <p align="center"><img src="docs/img/start.png" alt="Start window: the computer Büro-PC was found, with network scan, connect by IP address, sharing and keyboard settings" width="460"></p>
 
-**3. Log in.** Enter the user name and password you use to sign in on the other computer (its Windows, Mac or Linux account). Tick **Angemeldet bleiben** (stay logged in) and your device connects without asking from then on. Without it, PVNC asks for the password on every connection.
+**3. Log in.** Enter the user name and password you use to sign in on the other computer (its Windows, Mac or Linux account). Tick **Stay logged in** and your device connects without asking from then on. Without it, PVNC asks for the password on every connection.
 
 <p align="center"><img src="docs/img/login.png" alt="Login dialog for the computer Büro-PC: user name, password and a stay-logged-in checkbox" width="460"></p>
 
 **4. Go.** The window with the remote screen opens; mouse and keyboard work right away.
 
-**Other networks (VLANs):** Under *Weitere Netze scannen* (scan other networks) you can add networks behind the router, e.g. `192.168.20.0/24`. The firewall between the networks must allow UDP 47500 and 47501 as well as TCP 47500 (for logging in).
+**Other networks (VLANs):** Under *Scan other networks (VLANs)* you can add networks behind the router, e.g. `192.168.20.0/24`. The firewall between the networks must allow UDP 47500 and 47501 as well as TCP 47500 (for logging in).
 
-> The app's interface is currently in German. The labels above are given with their English meaning.
 
 <details>
 <summary><b>Prefer the command line?</b></summary>
@@ -149,7 +148,7 @@ pvnc view "Mac mini"                   # open the window and take control (asks 
 
 The default is **text mode**: what you type arrives as characters. The layout of the computer you sit at counts, for example QWERTZ with ä, ö, ü, ß and @ on AltGr, whatever layout the other computer uses. Shortcuts (Ctrl, Cmd or Win plus a key) and special keys (Enter, arrows, F keys) are sent as key positions.
 
-For games, or when both sides use the same layout, there is **key position** mode. Then the host's layout decides. Switch it in the start window under *Tastatur* (keyboard) or with `pvnc view --keyboard scancode "Name"` or `--keyboard text`. The choice is remembered.
+For games, or when both sides use the same layout, there is **key position** mode. Then the host's layout decides. Switch it in the start window under *Keyboard* or with `pvnc view --keyboard scancode "Name"` or `--keyboard text`. The choice is remembered.
 
 ## Security
 

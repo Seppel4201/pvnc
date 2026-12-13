@@ -23,29 +23,29 @@ pub const DEFAULT_PORT: u16 = 47500;
 #[command(
     name = "pvnc",
     version,
-    about = "PVNC: schneller Remote-Desktop mit WireGuard"
+    about = "PVNC: fast remote desktop with WireGuard"
 )]
 struct Cli {
-    /// Konfigurationsordner (Standard: Benutzer-Konfigurationsordner)
+    /// Config folder (default: the user's config folder)
     #[arg(long, global = true)]
     config: Option<PathBuf>,
-    /// Gerätename (Standard: Rechnername)
+    /// Device name (default: computer name)
     #[arg(long, global = true)]
     name: Option<String>,
-    /// Ohne Befehl startet ein geführter Modus (auch per Doppelklick).
+    /// Without a command, a guided mode starts (also on double-click).
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Eigene Geräte-ID anzeigen
+    /// Show this device's ID
     Id,
-    /// Diesen Rechner freigeben, damit er ferngesteuert werden kann
+    /// Share this computer so it can be controlled remotely
     Host {
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
-        /// Statt des Bildschirms einen Test-Stream mit so vielen Mbit/s senden
+        /// Send a test stream with this many Mbit/s instead of the screen
         #[arg(long)]
         bench: Option<f64>,
         #[arg(long, default_value_t = 60)]
@@ -54,44 +54,44 @@ enum Cmd {
         #[arg(long, default_value_t = 20.0)]
         bitrate: f64,
     },
-    /// Hosts im lokalen Netz suchen
+    /// Find hosts on the local network
     Discover {
         #[arg(long, default_value_t = 2)]
         seconds: u64,
     },
-    /// Bei einem Host anmelden (Name aus `discover` oder IP[:Port])
+    /// Log in to a host (name from `discover` or IP[:port])
     ///
-    /// Mit Benutzername und Passwort des Host-Rechners. Das Passwort wird abgefragt.
+    /// With a user name and password of the host computer. The password is prompted for.
     Login {
         host: String,
-        /// Benutzername auf dem Host-Rechner
+        /// User name on the host computer
         #[arg(long, short)]
         user: Option<String>,
-        /// Angemeldet bleiben (sonst gilt die Anmeldung nur für die nächste Sitzung)
+        /// Stay logged in (otherwise the login only holds for the next session)
         #[arg(long)]
         keep: bool,
     },
-    /// Fenster öffnen und einen Host steuern (fragt bei Bedarf nach der Anmeldung)
+    /// Open a window and control a host (asks for a login if needed)
     View {
         host: String,
-        /// Tastatur: text = Layout dieses Rechners (Standard), scancode = Layout des Hosts.
-        /// Wird gespeichert und gilt auch für spätere Verbindungen.
+        /// Keyboard: text = layout of this computer (default), scancode = layout of the host.
+        /// Saved and used for later connections too.
         #[arg(long, value_enum)]
         keyboard: Option<settings::Keyboard>,
-        /// Nicht nach der Anmeldung fragen (das Startfenster hat schon angemeldet)
+        /// Do not ask for a login (the start window has logged in already)
         #[arg(long, hide = true)]
         logged_in: bool,
     },
-    /// Verbindung ohne Fenster testen: misst fps, Datenrate, RTT und Verluste
+    /// Test a connection without a window: measures fps, data rate, RTT and losses
     Connect {
         host: String,
-        /// Messdauer in Sekunden (0 = bis Strg+C)
+        /// Duration in seconds (0 = until Ctrl+C)
         #[arg(long, default_value_t = 0)]
         seconds: u64,
     },
-    /// Bekannte Geräte anzeigen
+    /// List known devices
     Devices,
-    /// Gerät vergessen (Anmeldung wird gelöscht)
+    /// Forget a device (deletes the login)
     #[command(alias = "unpair")]
     Forget { name: String },
 }
@@ -108,7 +108,7 @@ fn load_ctx(cli: &Cli) -> Result<Ctx> {
     let dir = match &cli.config {
         Some(d) => d.clone(),
         None => directories::ProjectDirs::from("de", "pvnc", "pvnc")
-            .context("kein Konfigurationsordner")?
+            .context("no config folder")?
             .config_dir()
             .to_path_buf(),
     };
@@ -139,11 +139,11 @@ fn main() -> Result<()> {
         // the terminal takes over.
         match start_window(&cli) {
             Ok(()) => return Ok(()),
-            Err(e) => eprintln!("{e:#}\nWeiter im Terminal-Menü.\n"),
+            Err(e) => eprintln!("{e:#}\nContinuing in the terminal menu.\n"),
         }
         // Guided mode: keep the console open so errors stay readable.
         if let Err(e) = guided(&cli) {
-            eprintln!("\nFehler: {e:#}");
+            eprintln!("\nError: {e:#}");
         }
         interactive::pause();
         return Ok(());
@@ -235,13 +235,13 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
         Cmd::Discover { seconds } => {
             let hosts = discover(Duration::from_secs(seconds)).await?;
             if hosts.is_empty() {
-                println!("Keine Hosts gefunden.");
+                println!("No hosts found.");
             }
             for h in hosts {
                 let state = match ctx.trust.get(&h.key) {
-                    Some(d) if !d.login_each_time => "angemeldet",
-                    Some(_) => "bekannt",
-                    None => "neu",
+                    Some(d) if !d.login_each_time => "logged in",
+                    Some(_) => "known",
+                    None => "new",
                 };
                 let addr = h.addrs.first().map(|a| a.to_string()).unwrap_or_default();
                 println!(
@@ -256,11 +256,11 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
         Cmd::Login { host, user, keep } => {
             let user = match user {
                 Some(u) => u,
-                None => tokio::task::spawn_blocking(|| ask_line("Benutzername: ")).await??,
+                None => tokio::task::spawn_blocking(|| ask_line("User name: ")).await??,
             };
             let password = tokio::task::spawn_blocking(ask_password).await??;
             let name = login_to(&ctx, &host, None, &user, &password, keep).await?;
-            println!("Verbinden mit: pvnc view \"{name}\"");
+            println!("Connect with: pvnc view \"{name}\"");
             Ok(())
         }
         Cmd::Connect { host, seconds } => session::measure(ctx, &host, seconds).await,
@@ -276,13 +276,9 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Forget { name } => {
-            let d = ctx
-                .trust
-                .find_by_name(&name)
-                .context("Gerät nicht gefunden")?;
-            ctx.trust
-                .remove(&d.key().context("ungültiger Schlüssel")?)?;
-            println!("„{}“ vergessen.", d.name);
+            let d = ctx.trust.find_by_name(&name).context("device not found")?;
+            ctx.trust.remove(&d.key().context("invalid key")?)?;
+            println!("Forgot “{}”.", d.name);
             Ok(())
         }
         Cmd::View { .. } => unreachable!("handled in main"),
@@ -306,8 +302,8 @@ pub async fn resolve(host: &str, expected_key: Option<PeerKey>) -> Result<Socket
         .iter()
         .find(|h| expected_key.is_some_and(|k| k == h.key))
         .or_else(|| hosts.iter().find(|h| h.name.eq_ignore_ascii_case(host)))
-        .with_context(|| format!("Host „{host}“ nicht im Netz gefunden"))?;
-    found.addrs.first().copied().context("Host ohne Adresse")
+        .with_context(|| format!("host “{host}” not found on the network"))?;
+    found.addrs.first().copied().context("host has no address")
 }
 
 /// Log in to `host` with an account of the host computer and remember the host.
@@ -331,11 +327,7 @@ pub async fn login_to(
     t.login_each_time = !keep;
     t.user = Some(user.to_owned());
     ctx.trust.add(t)?;
-    println!(
-        "Angemeldet bei „{}“ ({}).",
-        info.name,
-        fingerprint(&info.key)
-    );
+    println!("Logged in to “{}” ({}).", info.name, fingerprint(&info.key));
     Ok(info.name)
 }
 
@@ -372,14 +364,12 @@ pub fn ensure_login_in_terminal(
         return Ok(d.name.clone());
     }
     let label = known.as_ref().map_or(host, |d| d.name.as_str());
-    println!("\nAnmeldung bei „{label}“ mit Benutzername und Passwort des Host-Rechners.");
-    let user = ask_line("Benutzername: ")?;
+    println!("\nLog in to “{label}” with a user name and password of the host computer.");
+    let user = ask_line("User name: ")?;
     let password = ask_password()?;
     let keep = matches!(
-        ask_line("Angemeldet bleiben? [j/N] ")?
-            .to_lowercase()
-            .as_str(),
-        "j" | "ja" | "y" | "yes"
+        ask_line("Stay logged in? [y/N] ")?.to_lowercase().as_str(),
+        "y" | "yes" | "j" | "ja"
     );
     let addr = known
         .as_ref()
@@ -412,5 +402,5 @@ pub fn ask_line(prompt: &str) -> Result<String> {
 }
 
 pub fn ask_password() -> Result<String> {
-    rpassword::prompt_password("Passwort: ").context("Passwort lesen")
+    rpassword::prompt_password("Password: ").context("read password")
 }

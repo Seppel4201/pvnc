@@ -42,7 +42,7 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
             Ok(Box::new(app))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("Fenster konnte nicht geöffnet werden: {e}"))
+    .map_err(|e| anyhow::anyhow!("Could not open the window: {e}"))
 }
 
 /// Set when the window restarts after an update: start sharing right away.
@@ -351,7 +351,7 @@ impl App {
                 self.message = None;
                 self.viewers.push(p);
             }
-            Err(e) => self.message = Some(format!("Viewer startet nicht: {e:#}")),
+            Err(e) => self.message = Some(format!("Viewer did not start: {e:#}")),
         }
     }
 
@@ -365,7 +365,7 @@ impl App {
         args.extend(["host".into()]);
         match Proc::spawn(&self.exe, &args, "Host".into(), ui_ctx) {
             Ok(p) => self.host = Some(p),
-            Err(e) => self.message = Some(format!("Freigabe startet nicht: {e:#}")),
+            Err(e) => self.message = Some(format!("Sharing did not start: {e:#}")),
         }
     }
 
@@ -410,7 +410,7 @@ impl App {
                 restart_window();
             }
             let last = h.last_lines(1).join(" ");
-            self.message = Some(format!("Freigabe beendet: {last}"));
+            self.message = Some(format!("Sharing stopped: {last}"));
             self.host = None;
         }
         let mut logged_in = None;
@@ -445,16 +445,16 @@ impl App {
         egui::Modal::new(egui::Id::unique("pvnc-login")).show(ui_ctx, |ui| {
             ui.set_width(360.0);
             ui.label(
-                egui::RichText::new(format!("Anmelden bei „{}“", p.label))
+                egui::RichText::new(format!("Log in to “{}”", p.label))
                     .size(18.0)
                     .strong(),
             );
             ui.add_space(4.0);
-            ui.label("Benutzername und Passwort des anderen Rechners.");
+            ui.label("User name and password of the other computer.");
             if p.first_time
                 && let Some(k) = p.key
             {
-                ui.label(egui::RichText::new(format!("Gerät {}", fingerprint(&k))).weak());
+                ui.label(egui::RichText::new(format!("Device {}", fingerprint(&k))).weak());
             }
             ui.add_space(8.0);
             let busy = p.busy.is_some();
@@ -462,13 +462,13 @@ impl App {
                 .num_columns(2)
                 .spacing([8.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Benutzername");
+                    ui.label("User name");
                     let u = ui.add_enabled(
                         !busy,
                         egui::TextEdit::singleline(&mut p.user).desired_width(220.0),
                     );
                     ui.end_row();
-                    ui.label("Passwort");
+                    ui.label("Password");
                     let pw = ui.add_enabled(
                         !busy,
                         egui::TextEdit::singleline(&mut p.password)
@@ -488,10 +488,7 @@ impl App {
                         submit = true;
                     }
                 });
-            ui.add_enabled(
-                !busy,
-                egui::Checkbox::new(&mut p.keep, "Angemeldet bleiben"),
-            );
+            ui.add_enabled(!busy, egui::Checkbox::new(&mut p.keep, "Stay logged in"));
             if let Some(e) = &p.error {
                 ui.add_space(6.0);
                 ui.colored_label(ui.visuals().error_fg_color, e);
@@ -499,13 +496,10 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ready = !busy && !p.user.trim().is_empty() && !p.password.is_empty();
-                if ui
-                    .add_enabled(ready, egui::Button::new("Anmelden"))
-                    .clicked()
-                {
+                if ui.add_enabled(ready, egui::Button::new("Log in")).clicked() {
                     submit = true;
                 }
-                if ui.button("Abbrechen").clicked() {
+                if ui.button("Cancel").clicked() {
                     close = true;
                 }
                 if busy {
@@ -537,14 +531,14 @@ impl App {
         });
         ui.checkbox(
             &mut self.install_share,
-            "Dort automatisch freigeben (nach jeder Anmeldung am Rechner)",
+            "Share it automatically (after every login on that computer)",
         );
         if before != (self.install_os, self.install_share) {
             self.copied = false;
         }
         ui.label(
             egui::RichText::new(format!(
-                "Diesen Befehl auf dem anderen Rechner in {} einfügen und Enter drücken:",
+                "Paste this command into {} on the other computer and press Enter:",
                 self.install_os.shell()
             ))
             .weak(),
@@ -557,7 +551,7 @@ impl App {
                     .desired_rows(2)
                     .desired_width(ui.available_width() - 90.0),
             );
-            let label = if self.copied { "Kopiert" } else { "Kopieren" };
+            let label = if self.copied { "Copied" } else { "Copy" };
             if ui.button(label).clicked() {
                 ui.ctx().copy_text(cmd.clone());
                 self.copied = true;
@@ -565,9 +559,9 @@ impl App {
         });
         ui.label(
             egui::RichText::new(
-                "Der Befehl lädt die neueste Version von GitHub, legt eine Verknüpfung an und \
-                 startet PVNC. Ein freigegebener Rechner aktualisiert sich später von selbst \
-                 auf deine Version.",
+                "The command downloads the latest version from GitHub, creates a shortcut and \
+                 starts PVNC. A shared computer later updates itself to your version on its \
+                 own.",
             )
             .weak(),
         );
@@ -606,7 +600,7 @@ impl App {
         ui.label(egui::RichText::new("PVNC").size(26.0).strong());
         ui.label(
             egui::RichText::new(format!(
-                "Dieses Gerät: {}  ·  {}",
+                "This device: {}  ·  {}",
                 self.ctx.name,
                 fingerprint(&self.me)
             ))
@@ -616,11 +610,11 @@ impl App {
 
         // Devices
         ui.horizontal(|ui| {
-            ui.strong("Geräte im Netzwerk");
+            ui.strong("Devices on the network");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let scanning = self.scan.is_some();
                 if ui
-                    .add_enabled(!scanning, egui::Button::new("Netzwerk scannen"))
+                    .add_enabled(!scanning, egui::Button::new("Scan network"))
                     .clicked()
                 {
                     self.start_scan(ui_ctx);
@@ -634,9 +628,9 @@ impl App {
         let entries = self.entries();
         if entries.is_empty() {
             ui.label(if self.scan.is_some() {
-                "Suche läuft …"
+                "Searching …"
             } else {
-                "Kein PVNC-Gerät gefunden. Läuft auf dem anderen Rechner die Freigabe?"
+                "No PVNC device found. Is sharing running on the other computer?"
             });
         }
         for e in &entries {
@@ -652,17 +646,17 @@ impl App {
                 ui.vertical(|ui| {
                     ui.strong(&e.name);
                     let state = match (e.known, e.stays, e.online) {
-                        (false, ..) => "neu",
-                        (true, true, true) => "angemeldet",
-                        (true, false, true) => "Passwort bei jeder Verbindung",
-                        (true, true, false) => "angemeldet, nicht gefunden",
-                        (true, false, false) => "nicht gefunden",
+                        (false, ..) => "new",
+                        (true, true, true) => "logged in",
+                        (true, false, true) => "password on every connection",
+                        (true, true, false) => "logged in, not found",
+                        (true, false, false) => "not found",
                     };
                     let addr = e.addr.as_deref().unwrap_or("");
                     ui.label(egui::RichText::new(format!("{addr}  ·  {state}")).weak());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = "Verbinden";
+                    let label = "Connect";
                     if ui
                         .add_enabled(e.addr.is_some() || e.stays, egui::Button::new(label))
                         .clicked()
@@ -671,8 +665,8 @@ impl App {
                     }
                     if e.known
                         && ui
-                            .small_button("Vergessen")
-                            .on_hover_text("Anmeldung auf diesem Gerät löschen")
+                            .small_button("Forget")
+                            .on_hover_text("Delete the login on this device")
                             .clicked()
                     {
                         self.forget(e);
@@ -686,7 +680,7 @@ impl App {
         ui.add_space(12.0);
 
         // Manual IP
-        ui.strong("Per IP-Adresse verbinden");
+        ui.strong("Connect by IP address");
         ui.horizontal(|ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.ip)
@@ -694,20 +688,20 @@ impl App {
                     .desired_width(220.0),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Verbinden").clicked() || enter {
+            if ui.button("Connect").clicked() || enter {
                 self.connect_ip(ui_ctx);
             }
         });
         ui.add_space(12.0);
 
         // Other networks (VLANs)
-        egui::CollapsingHeader::new("Weitere Netze scannen (VLANs)")
+        egui::CollapsingHeader::new("Scan other networks (VLANs)")
             .default_open(!self.settings.scan_nets.is_empty())
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "Netze hinter dem Router, z. B. 192.168.20.0/24. Zwischen den Netzen \
-                         müssen UDP 47500 und 47501 erlaubt sein.",
+                        "Networks behind the router, e.g. 192.168.20.0/24. UDP 47500 and 47501 must be \
+                         allowed between the networks.",
                     )
                     .weak(),
                 );
@@ -715,7 +709,7 @@ impl App {
                 for (i, n) in self.settings.scan_nets.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.monospace(n);
-                        if ui.small_button("Entfernen").clicked() {
+                        if ui.small_button("Remove").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -731,7 +725,7 @@ impl App {
                             .desired_width(220.0),
                     );
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.button("Hinzufügen").clicked() || enter {
+                    if ui.button("Add").clicked() || enter {
                         match self.net_input.parse::<Net>() {
                             Ok(n) => {
                                 let s = n.to_string();
@@ -754,21 +748,21 @@ impl App {
         ui.add_space(12.0);
 
         // Share this computer
-        ui.strong("Diesen Rechner freigeben");
+        ui.strong("Share this computer");
         let sharing = self.host.is_some();
         ui.horizontal(|ui| {
             let label = if sharing {
-                "Freigabe beenden"
+                "Stop sharing"
             } else {
-                "Freigabe starten"
+                "Start sharing"
             };
             if ui.button(label).clicked() {
                 self.toggle_host(ui_ctx);
             }
             if sharing {
                 let hint = match &self.host_user {
-                    Some(u) => format!("Anmeldung mit dem Konto dieses Rechners („{u}“)."),
-                    None => "Anmeldung mit dem Konto dieses Rechners.".to_owned(),
+                    Some(u) => format!("Log in with an account of this computer (“{u}”)."),
+                    None => "Log in with an account of this computer.".to_owned(),
                 };
                 ui.label(hint);
             }
@@ -785,13 +779,13 @@ impl App {
         ui.add_space(12.0);
 
         // Install on another computer
-        egui::CollapsingHeader::new("PVNC auf einem anderen Rechner installieren")
+        egui::CollapsingHeader::new("Install PVNC on another computer")
             .default_open(false)
             .show(ui, |ui| self.install_section(ui));
         ui.add_space(12.0);
 
         // Keyboard
-        ui.strong("Tastatur");
+        ui.strong("Keyboard");
         let mut kb = self.settings.keyboard;
         ui.radio_value(&mut kb, Keyboard::Text, Keyboard::Text.describe());
         ui.radio_value(&mut kb, Keyboard::Scancode, Keyboard::Scancode.describe());
@@ -803,7 +797,7 @@ impl App {
         if !self.viewers.is_empty() {
             ui.add_space(12.0);
             let names: Vec<_> = self.viewers.iter().map(|v| v.label.as_str()).collect();
-            ui.label(format!("Offene Verbindungen: {}", names.join(", ")));
+            ui.label(format!("Open connections: {}", names.join(", ")));
         }
         if let Some(m) = &self.message {
             ui.add_space(8.0);

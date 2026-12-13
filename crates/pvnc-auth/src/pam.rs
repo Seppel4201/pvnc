@@ -102,7 +102,7 @@ pub fn verify(user: &str, password: &str) -> Result<bool> {
     let lib = LIBRARIES
         .iter()
         .find_map(|l| unsafe { Library::new(l) }.ok())
-        .context("PAM ist auf diesem System nicht verfügbar")?;
+        .context("PAM is not available on this system")?;
     type Start = unsafe extern "C" fn(
         *const c_char,
         *const c_char,
@@ -130,7 +130,7 @@ pub fn verify(user: &str, password: &str) -> Result<bool> {
         let mut handle: *mut c_void = ptr::null_mut();
         let rc = start(service.as_ptr(), creds.user.as_ptr(), &conv, &mut handle);
         if rc != PAM_SUCCESS || handle.is_null() {
-            bail!("PAM-Start fehlgeschlagen ({rc})");
+            bail!("PAM start failed ({rc})");
         }
         let rhost = CString::new("pvnc")?;
         let _ = set_item(handle, PAM_RHOST, rhost.as_ptr().cast());
@@ -145,7 +145,7 @@ pub fn verify(user: &str, password: &str) -> Result<bool> {
         }
         end(handle, rc);
         if rc != PAM_SUCCESS {
-            tracing::debug!(user, code = rc, "Anmeldung abgelehnt");
+            tracing::debug!(user, code = rc, "login refused");
         }
         drop(creds);
         Ok(rc == PAM_SUCCESS)

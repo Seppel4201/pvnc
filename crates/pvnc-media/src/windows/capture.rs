@@ -101,7 +101,7 @@ impl Capture {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
             Err(e) => {
                 // Access lost: mode change, UAC prompt, lock screen, fullscreen switch.
-                tracing::debug!("Desktop Duplication neu anlegen: {e}");
+                tracing::debug!("recreating Desktop Duplication: {e}");
                 return self.reopen();
             }
         }
@@ -165,14 +165,14 @@ impl Capture {
         let (dup, w, h) = match duplicate(&self.adapter, self.output_index, &self.device) {
             Ok(v) => v,
             Err(e) => {
-                tracing::debug!("Desktop Duplication noch nicht verfügbar: {e:#}");
+                tracing::debug!("Desktop Duplication not available yet: {e:#}");
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 return Ok(());
             }
         };
         if (w, h) != (self.width, self.height) {
             bail!(
-                "Bildschirmauflösung geändert ({}x{} -> {w}x{h}), Sitzung wird neu aufgebaut",
+                "screen resolution changed ({}x{} -> {w}x{h}), restarting the session",
                 self.width,
                 self.height
             );
@@ -221,7 +221,7 @@ fn primary_output() -> Result<(IDXGIAdapter1, u32)> {
             first.get_or_insert((adapter.clone(), o));
         }
     }
-    first.context("kein Bildschirm gefunden")
+    first.context("no screen found")
 }
 
 fn create_device(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
@@ -239,11 +239,11 @@ fn create_device(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceC
             None,
             Some(&mut context),
         )
-        .context("Direct3D 11 nicht verfügbar")?;
+        .context("Direct3D 11 not available")?;
     }
     Ok((
-        device.context("kein D3D11-Gerät")?,
-        context.context("kein D3D11-Kontext")?,
+        device.context("no D3D11 device")?,
+        context.context("no D3D11 context")?,
     ))
 }
 
@@ -260,7 +260,7 @@ fn duplicate(
     let desc = unsafe { dup.GetDesc() };
     if desc.ModeDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
         bail!(
-            "nicht unterstütztes Bildformat {:?} (HDR aktiv?)",
+            "unsupported pixel format {:?} (HDR on?)",
             desc.ModeDesc.Format
         );
     }

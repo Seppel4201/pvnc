@@ -77,17 +77,17 @@ pub fn verify(key: &[u8; 32], tag: &str, asset: &str, file: &[u8], signature: &[
     let text = signed_text(tag, asset, file);
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
         .verify(text.as_bytes(), signature)
-        .map_err(|_| anyhow::anyhow!("Signatur des Updates ungültig"))
+        .map_err(|_| anyhow::anyhow!("invalid update signature"))
 }
 
 /// Download release `version` for this system and check its signature.
 /// Blocking; returns the verified program file.
 pub fn download(version: &str) -> Result<Vec<u8>> {
-    let key = PUBLIC_KEY.context("Diese Version kann sich nicht selbst aktualisieren")?;
-    let asset = asset_name().context("Für dieses System gibt es keine Updates")?;
+    let key = PUBLIC_KEY.context("this version cannot update itself")?;
+    let asset = asset_name().context("there are no updates for this system")?;
     ensure!(
         semver::Version::parse(version).is_ok(),
-        "ungültige Versionsnummer"
+        "invalid version number"
     );
     let tag = format!("v{version}");
     let file = fetch(&format!("{RELEASES}/{tag}/{asset}"))?;
@@ -126,13 +126,13 @@ fn fetch(url: &str) -> Result<Vec<u8>> {
         .take(MAX_SIZE + 1)
         .read_to_end(&mut buf)
         .with_context(|| format!("Download {url}"))?;
-    ensure!(buf.len() as u64 <= MAX_SIZE, "Download zu groß");
+    ensure!(buf.len() as u64 <= MAX_SIZE, "download too large");
     Ok(buf)
 }
 
 /// Replace the running program file with `file`. Returns its path.
 pub fn install(file: &[u8]) -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("Programmpfad unbekannt")?;
+    let exe = std::env::current_exe().context("program path unknown")?;
     let exe = exe.canonicalize().unwrap_or(exe);
     replace(&exe, file)?;
     Ok(exe)
@@ -141,13 +141,13 @@ pub fn install(file: &[u8]) -> Result<PathBuf> {
 /// Write `file` next to `exe` and move it into place. The old file stays usable for
 /// the running process (unix: the inode lives on; Windows: it is renamed aside).
 fn replace(exe: &Path, file: &[u8]) -> Result<()> {
-    let dir = exe.parent().context("Programmordner unbekannt")?;
+    let dir = exe.parent().context("program folder unknown")?;
     let name = exe
         .file_name()
-        .context("Programmname unbekannt")?
+        .context("program name unknown")?
         .to_string_lossy();
     let new = dir.join(format!(".{name}.new"));
-    std::fs::write(&new, file).with_context(|| format!("{} schreiben", new.display()))?;
+    std::fs::write(&new, file).with_context(|| format!("write {}", new.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -160,12 +160,12 @@ fn replace(exe: &Path, file: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&old);
         if let Err(e) = std::fs::rename(exe, &old) {
             let _ = std::fs::remove_file(&new);
-            return Err(e).with_context(|| format!("{} umbenennen", exe.display()));
+            return Err(e).with_context(|| format!("rename {}", exe.display()));
         }
     }
     if let Err(e) = std::fs::rename(&new, exe) {
         let _ = std::fs::remove_file(&new);
-        bail!("{} ersetzen: {e}", exe.display());
+        bail!("replace {}: {e}", exe.display());
     }
     Ok(())
 }

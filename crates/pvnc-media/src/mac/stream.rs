@@ -312,7 +312,7 @@ fn shareable_content() -> Result<Retained<SCShareableContent>> {
                 Ok(c)
             } else if let Some(e) = unsafe { error.as_ref() } {
                 Err(anyhow!(
-                    "{} (Bildschirmaufnahme-Berechtigung erteilt?)",
+                    "{} (Screen Recording permission granted?)",
                     e.localizedDescription()
                 ))
             } else {
@@ -379,7 +379,7 @@ impl HostStream {
             .iter()
             .find(|d| unsafe { d.displayID() } == wanted)
             .or_else(|| displays.firstObject())
-            .context("kein Bildschirm gefunden")?;
+            .context("no screen found")?;
         let display_id = unsafe { display.displayID() };
         let (pw, ph) =
             pixel_size(display_id).unwrap_or((unsafe { display.width() } as u32, unsafe {
@@ -444,7 +444,7 @@ impl HostStream {
                 .recv_timeout(Duration::from_secs(10))
                 .context("startCapture timeout")?
             {
-                bail!("Bildschirmaufnahme fehlgeschlagen: {err}");
+                bail!("screen capture failed: {err}");
             }
 
             tracing::info!(display_id, width, height, fps = cfg.fps, "capture started");

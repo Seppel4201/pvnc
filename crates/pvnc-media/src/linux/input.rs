@@ -35,7 +35,7 @@ impl X11Injector {
         let conn = match Self::connect() {
             Ok(c) => Some(c),
             Err(e) => {
-                tracing::warn!("Maus/Tastatur nicht verfügbar: {e:#}");
+                tracing::warn!("mouse/keyboard not available: {e:#}");
                 None
             }
         };
@@ -60,10 +60,10 @@ impl X11Injector {
     }
 
     fn connect() -> Result<(RustConnection, usize)> {
-        let (c, s) = x11rb::connect(None).context("keine X11-Anzeige")?;
+        let (c, s) = x11rb::connect(None).context("no X11 display")?;
         c.xtest_get_version(2, 2)?
             .reply()
-            .context("X-Server ohne XTEST")?;
+            .context("X server without XTEST")?;
         Ok((c, s))
     }
 
@@ -72,12 +72,12 @@ impl X11Injector {
             return;
         }
         if let Err(e) = self.try_inject(ev) {
-            tracing::debug!("Eingabe fehlgeschlagen: {e:#}");
+            tracing::debug!("input failed: {e:#}");
         }
     }
 
     fn fake(&self, ty: u8, detail: u8, x: i16, y: i16) -> Result<()> {
-        let c = self.conn.as_ref().context("keine Verbindung")?;
+        let c = self.conn.as_ref().context("not connected")?;
         c.xtest_fake_input(ty, detail, x11rb::CURRENT_TIME, self.root, x, y, 0)?;
         Ok(())
     }
@@ -170,7 +170,7 @@ impl X11Injector {
             let (kc, shift) = match self.keymap.find(sym) {
                 Some(found) => found,
                 None => {
-                    let c = self.conn.as_ref().context("keine Verbindung")?;
+                    let c = self.conn.as_ref().context("not connected")?;
                     let Some(kc) = self.keymap.map_spare(c, sym)? else {
                         continue;
                     };

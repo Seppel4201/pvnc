@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Keyboard {
-    /// Zeichen senden: Layout dieses Rechners zählt (z. B. QWERTZ)
+    /// Send characters: the layout of this computer counts (e.g. QWERTZ)
     #[default]
     Text,
-    /// Tastenpositionen senden: Layout des Hosts zählt (für Spiele)
+    /// Send key positions: the layout of the host counts (for games)
     Scancode,
 }
 
@@ -26,8 +26,8 @@ impl Keyboard {
 
     pub fn describe(self) -> &'static str {
         match self {
-            Self::Text => "Zeichen (Tastaturlayout dieses Rechners)",
-            Self::Scancode => "Tastenpositionen (Tastaturlayout des Hosts)",
+            Self::Text => "Characters (keyboard layout of this computer)",
+            Self::Scancode => "Key positions (keyboard layout of the host)",
         }
     }
 }

@@ -104,7 +104,7 @@ async fn write_frame(s: &mut TcpStream, data: &[u8]) -> Result<()> {
 
 async fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
     let len = s.read_u16().await? as usize;
-    ensure!(len <= 4096, "Nachricht zu groß");
+    ensure!(len <= 4096, "message too large");
     let mut buf = vec![0; len];
     s.read_exact(&mut buf).await?;
     Ok(buf)
@@ -113,7 +113,7 @@ async fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
 async fn step<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(STEP_TIMEOUT, f)
         .await
-        .context("Zeitüberschreitung bei der Anmeldung")?
+        .context("login timed out")?
 }
 
 struct Keys {
@@ -190,11 +190,11 @@ pub async fn login(
     let (mut s, host) = step(async {
         let mut s = TcpStream::connect(addr)
             .await
-            .with_context(|| format!("Verbindung zu {addr}"))?;
+            .with_context(|| format!("connection to {addr}"))?;
         s.set_nodelay(true)?;
         s.write_all(MAGIC).await?;
         let hello = read_frame(&mut s).await?;
-        ensure!(hello.len() >= 32, "ungültige Antwort");
+        ensure!(hello.len() >= 32, "invalid answer");
         let key: PeerKey = hello[..32].try_into().unwrap();
         let name = String::from_utf8_lossy(&hello[32..]).into_owned();
         Ok((s, HostInfo { name, key, addr }))
@@ -204,18 +204,16 @@ pub async fn login(
 
     let eph = Identity::generate();
     let viewer = identity.public_key();
-    let dh_eph = eph
-        .diffie_hellman(&host.key)
-        .context("ungültiger Host-Schlüssel")?;
+    let dh_eph = eph.diffie_hellman(&host.key).context("invalid host key")?;
     let dh_static = identity
         .diffie_hellman(&host.key)
-        .context("ungültiger Host-Schlüssel")?;
+        .context("invalid host key")?;
     let k = keys(&dh_eph, &dh_static, &host.key, &eph.public_key(), &viewer);
     let mut payload = encode_login(user, password, viewer_name, keep);
     let sealed = k
         .to_host
         .encrypt(Nonce::from_slice(&NONCE), payload.as_slice())
-        .map_err(|_| anyhow!("Verschlüsselung fehlgeschlagen"))?;
+        .map_err(|_| anyhow!("encryption failed"))?;
     payload.fill(0);
     let mut msg = eph.public_key().to_vec();
     msg.extend_from_slice(&viewer);
@@ -224,15 +222,15 @@ pub async fn login(
 
     let reply = tokio::time::timeout(CHECK_TIMEOUT + STEP_TIMEOUT, read_frame(&mut s))
         .await
-        .context("keine Antwort vom Host")??;
+        .context("no answer from the host")??;
     let status = k
         .to_viewer
         .decrypt(Nonce::from_slice(&NONCE), reply.as_slice())
-        .map_err(|_| anyhow!("Antwort des Hosts ist nicht echt"))?;
+        .map_err(|_| anyhow!("the host's answer is not authentic"))?;
     match status.first() {
         Some(&OK) => Ok(host),
-        Some(&LOCKED) => bail!("Zu viele Fehlversuche. Bitte in 10 Minuten erneut versuchen."),
-        _ => bail!("Benutzername oder Passwort falsch"),
+        Some(&LOCKED) => bail!("Too many failed attempts. Please try again in 10 minutes."),
+        _ => bail!("wrong user name or password"),
     }
 }
 
@@ -265,11 +263,11 @@ where
         .await;
         match res {
             Ok(Some(req)) => {
-                tracing::info!(user = req.user, name = req.name, %addr, keep = req.keep, "Anmeldung erfolgreich");
+                tracing::info!(user = req.user, name = req.name, %addr, keep = req.keep, "login succeeded");
                 granted(&req);
             }
             Ok(None) => {}
-            Err(e) => tracing::debug!(%addr, "Anmeldung abgebrochen: {e:#}"),
+            Err(e) => tracing::debug!(%addr, "login aborted: {e:#}"),
         }
     }
 }
@@ -290,31 +288,27 @@ where
     let (eph, viewer, sealed) = step(async {
         let mut magic = [0u8; MAGIC.len()];
         s.read_exact(&mut magic).await?;
-        ensure!(&magic == MAGIC, "keine Anmeldung");
+        ensure!(&magic == MAGIC, "not a login");
         let mut hello = host_key.to_vec();
         hello.extend_from_slice(truncate(host_name).as_bytes());
         write_frame(s, &hello).await?;
         let msg = read_frame(s).await?;
-        ensure!(msg.len() > 64, "ungültige Anmeldung");
+        ensure!(msg.len() > 64, "invalid login");
         let eph: PeerKey = msg[..32].try_into().unwrap();
         let viewer: PeerKey = msg[32..64].try_into().unwrap();
         Ok((eph, viewer, msg[64..].to_vec()))
     })
     .await?;
-    let dh_eph = identity
-        .diffie_hellman(&eph)
-        .context("ungültiger Schlüssel")?;
-    let dh_static = identity
-        .diffie_hellman(&viewer)
-        .context("ungültiger Schlüssel")?;
+    let dh_eph = identity.diffie_hellman(&eph).context("invalid key")?;
+    let dh_static = identity.diffie_hellman(&viewer).context("invalid key")?;
     let k = keys(&dh_eph, &dh_static, &host_key, &eph, &viewer);
     let mut plain = k
         .to_host
         .decrypt(Nonce::from_slice(&NONCE), sealed.as_slice())
-        .map_err(|_| anyhow!("Anmeldung nicht lesbar"))?;
+        .map_err(|_| anyhow!("login not readable"))?;
     let decoded = decode_login(&plain);
     plain.fill(0);
-    let (user, password, name, keep) = decoded.context("ungültige Anmeldung")?;
+    let (user, password, name, keep) = decoded.context("invalid login")?;
     let req = LoginRequest {
         user,
         password,
@@ -329,7 +323,7 @@ where
     failures.retain(|_, (_, since)| now.duration_since(*since) < LOCKOUT);
     let locked = failures.get(&ip).is_some_and(|(n, _)| *n >= MAX_FAILURES);
     let status = if locked {
-        tracing::warn!(%addr, "Anmeldung gesperrt: zu viele Fehlversuche");
+        tracing::warn!(%addr, "login locked: too many failed attempts");
         LOCKED
     } else if tokio::time::timeout(CHECK_TIMEOUT, check(&req))
         .await
@@ -340,14 +334,14 @@ where
     } else {
         let e = failures.entry(ip).or_insert((0, now));
         e.0 += 1;
-        tracing::warn!(%addr, user = req.user, failures = e.0, "Anmeldung fehlgeschlagen");
+        tracing::warn!(%addr, user = req.user, failures = e.0, "login failed");
         tokio::time::sleep(FAILURE_DELAY).await;
         WRONG
     };
     let reply = k
         .to_viewer
         .encrypt(Nonce::from_slice(&NONCE), [status].as_slice())
-        .map_err(|_| anyhow!("Verschlüsselung fehlgeschlagen"))?;
+        .map_err(|_| anyhow!("encryption failed"))?;
     step(write_frame(s, &reply)).await?;
     Ok((status == OK).then_some(req))
 }
@@ -401,13 +395,13 @@ mod tests {
             let e = login(addr, &me, "x", "seppel", "falsch", false, |_| Ok(()))
                 .await
                 .unwrap_err();
-            assert!(e.to_string().contains("falsch"), "{e}");
+            assert!(e.to_string().contains("wrong"), "{e}");
         }
         // Even the right password is refused while locked out.
         let e = login(addr, &me, "x", "seppel", "geheim", false, |_| Ok(()))
             .await
             .unwrap_err();
-        assert!(e.to_string().contains("Fehlversuche"), "{e}");
+        assert!(e.to_string().contains("failed attempts"), "{e}");
         assert!(granted.lock().unwrap().is_empty());
     }
 
@@ -416,7 +410,7 @@ mod tests {
         let (addr, _, granted) = host().await;
         let me = Identity::generate();
         let res = login(addr, &me, "x", "seppel", "geheim", true, |_| {
-            bail!("Schlüssel geändert")
+            bail!("key changed")
         })
         .await;
         assert!(res.is_err());
