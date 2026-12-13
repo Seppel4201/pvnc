@@ -132,10 +132,7 @@ mod tests {
 
     #[test]
     fn host_names_are_valid() {
-        assert_eq!(
-            sanitize_host("Mac mini von Kim"),
-            "mac-mini-von-kim-pvnc"
-        );
+        assert_eq!(sanitize_host("Mac mini von Kim"), "mac-mini-von-kim-pvnc");
         assert_eq!(sanitize_host("Büro"), "b-ro-pvnc");
         assert_eq!(sanitize_host("äöü"), "pvnc-host");
     }
