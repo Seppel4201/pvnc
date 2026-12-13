@@ -83,7 +83,9 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
             Keyboard::Text => Keyboard::Scancode,
             Keyboard::Scancode => Keyboard::Text,
         };
-        Settings { keyboard }.save(&ctx.dir)?;
+        let mut settings = Settings::load(&ctx.dir);
+        settings.keyboard = keyboard;
+        settings.save(&ctx.dir)?;
         println!("\nTastatur: {}\n", keyboard.describe());
     };
     match choice.as_str() {

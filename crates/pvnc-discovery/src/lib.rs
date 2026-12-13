@@ -14,6 +14,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use pvnc_net::PeerKey;
 
+pub mod probe;
+
+pub use probe::{Net, PROBE_PORT, Responder};
+
 pub const SERVICE_TYPE: &str = "_pvnc._udp.local.";
 
 /// Keeps the host announced while alive.
@@ -103,6 +107,21 @@ pub fn browse(wait: Duration) -> Result<Vec<DiscoveredHost>> {
     let _ = daemon.stop_browse(SERVICE_TYPE);
     let _ = daemon.shutdown();
     let mut hosts: Vec<_> = found.into_values().collect();
+    hosts.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(hosts)
+}
+
+/// Everything a "scan" finds: mDNS and the UDP subnet probe, run in parallel and
+/// merged by public key. Blocking.
+pub fn scan(wait: Duration, extra: &[Net]) -> Result<Vec<DiscoveredHost>> {
+    let extra = extra.to_vec();
+    let probe = std::thread::spawn(move || probe::probe(wait, &extra));
+    let mut hosts = browse(wait).unwrap_or_default();
+    if let Ok(Ok(found)) = probe.join() {
+        for h in found {
+            probe::merge(&mut hosts, h);
+        }
+    }
     hosts.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(hosts)
 }

@@ -42,6 +42,10 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     let _adv = Advertiser::start(&ctx.name, port, &my_key, opts.pair)
         .map_err(|e| tracing::warn!("mDNS nicht verfügbar: {e:#}"))
         .ok();
+    // Answers the "scan" of viewers on networks without multicast (and other VLANs).
+    let _probe = pvnc_discovery::Responder::start(&ctx.name, port, &my_key)
+        .map_err(|e| tracing::warn!("Netzwerk-Scan-Antwort nicht verfügbar: {e:#}"))
+        .ok();
 
     println!("PVNC-Host „{}“ läuft auf Port {port}", ctx.name);
     println!("Fingerprint: {}", fingerprint(&my_key));

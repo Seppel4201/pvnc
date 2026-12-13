@@ -1,5 +1,6 @@
 //! `pvnc`: host and viewer in one binary.
 
+mod gui;
 mod host;
 mod interactive;
 mod session;
@@ -121,7 +122,13 @@ fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     if cli.cmd.is_none() {
-        // Guided mode (e.g. double-click): keep the console open so errors stay readable.
+        // Double-click: the start window. Without a display (SSH, server) the menu in
+        // the terminal takes over.
+        match start_window(&cli) {
+            Ok(()) => return Ok(()),
+            Err(e) => eprintln!("{e:#}\nWeiter im Terminal-Menü.\n"),
+        }
+        // Guided mode: keep the console open so errors stay readable.
         if let Err(e) = guided(&cli) {
             eprintln!("\nFehler: {e:#}");
         }
@@ -144,6 +151,30 @@ fn main() -> Result<()> {
         }
         Some(cmd) => rt.block_on(run(ctx, cmd)),
         None => unreachable!("handled above"),
+    }
+}
+
+fn start_window(cli: &Cli) -> Result<()> {
+    let ctx = load_ctx(cli)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    #[cfg(windows)]
+    hide_own_console();
+    gui::run(rt, ctx)
+}
+
+/// Started by double-click, Windows opens a console just for us. Close it: the
+/// window is the interface. A console shared with a shell (started from cmd) stays.
+#[cfg(windows)]
+fn hide_own_console() {
+    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut pids = [0u32; 4];
+    let n = unsafe { GetConsoleProcessList(&mut pids) };
+    if n == 1 {
+        unsafe {
+            let _ = FreeConsole();
+        }
     }
 }
 

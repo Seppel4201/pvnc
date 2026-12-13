@@ -36,6 +36,8 @@ impl Keyboard {
 #[serde(default)]
 pub struct Settings {
     pub keyboard: Keyboard,
+    /// Extra networks for the scan (other VLANs), e.g. "192.168.20.0/24".
+    pub scan_nets: Vec<String>,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -69,10 +71,13 @@ mod tests {
         assert_eq!(Settings::load(&dir).keyboard, Keyboard::Text);
         Settings {
             keyboard: Keyboard::Scancode,
+            scan_nets: vec!["192.168.20.0/24".into()],
         }
         .save(&dir)
         .unwrap();
-        assert_eq!(Settings::load(&dir).keyboard, Keyboard::Scancode);
+        let s = Settings::load(&dir);
+        assert_eq!(s.keyboard, Keyboard::Scancode);
+        assert_eq!(s.scan_nets, ["192.168.20.0/24"]);
         std::fs::write(path(&dir), b"{kaputt").unwrap();
         assert_eq!(Settings::load(&dir).keyboard, Keyboard::Text);
         let _ = std::fs::remove_dir_all(&dir);
