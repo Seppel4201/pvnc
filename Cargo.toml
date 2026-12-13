@@ -15,6 +15,7 @@ pvnc-pair = { path = "crates/pvnc-pair" }
 pvnc-discovery = { path = "crates/pvnc-discovery" }
 pvnc-media = { path = "crates/pvnc-media" }
 pvnc-viewer = { path = "crates/pvnc-viewer" }
+pvnc-auth = { path = "crates/pvnc-auth" }
 
 anyhow = "1"
 thiserror = "2"
@@ -32,7 +33,6 @@ clap = { version = "4", features = ["derive"] }
 gotatun-noise = { version = "0.1", features = ["ring"] }
 gotatun-packet = "0.1"
 gotatun-crypto = { version = "0.1", default-features = false, features = ["ring"] }
-spake2 = "0.4"
 chacha20poly1305 = "0.10"
 sha2 = "0.10"
 mdns-sd = "0.22"

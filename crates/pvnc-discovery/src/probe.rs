@@ -99,7 +99,6 @@ fn decode_answer(data: &[u8], from: IpAddr) -> Option<DiscoveredHost> {
         name,
         key,
         addrs: vec![SocketAddr::new(from, port)],
-        pairing_open: false,
     })
 }
 
@@ -238,7 +237,6 @@ pub fn merge(list: &mut Vec<DiscoveredHost>, h: DiscoveredHost) {
                     e.addrs.push(a);
                 }
             }
-            e.pairing_open |= h.pairing_open;
         }
         None => list.push(h),
     }

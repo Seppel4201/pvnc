@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use pvnc_net::fingerprint;
+use pvnc_net::{PeerKey, fingerprint};
 
 use crate::settings::{Keyboard, Settings};
 use crate::{Ctx, DEFAULT_PORT, discover, session};
@@ -34,31 +34,42 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
         .block_on(discover(Duration::from_secs(2)))
         .unwrap_or_default();
 
-    let mut options: Vec<(String, Option<String>, bool)> = Vec::new(); // (name, addr, paired)
+    // (name, address, key, stays logged in)
+    let mut options: Vec<(String, Option<String>, Option<PeerKey>, bool)> = Vec::new();
     for h in &hosts {
-        // Paired hosts are addressed by the name stored at pairing time.
+        // Known hosts are addressed by the name stored at login.
         let known = ctx.trust.get(&h.key);
-        let paired = known.is_some();
+        let stays = known.as_ref().is_some_and(|d| !d.login_each_time);
         let name = known.map_or_else(|| h.name.clone(), |d| d.name);
-        options.push((name, h.addrs.first().map(|a| a.to_string()), paired));
+        options.push((
+            name,
+            h.addrs.first().map(|a| a.to_string()),
+            Some(h.key),
+            stays,
+        ));
     }
     for d in ctx.trust.list() {
         if !options
             .iter()
-            .any(|(n, _, _)| n.eq_ignore_ascii_case(&d.name))
+            .any(|(n, ..)| n.eq_ignore_ascii_case(&d.name))
         {
-            options.push((d.name.clone(), d.last_addr.clone(), true));
+            options.push((
+                d.name.clone(),
+                d.last_addr.clone(),
+                d.key(),
+                !d.login_each_time,
+            ));
         }
     }
 
     if options.is_empty() {
         println!("Kein Gerät gefunden.");
     } else {
-        for (i, (name, addr, paired)) in options.iter().enumerate() {
-            let state = if *paired {
-                "gekoppelt"
+        for (i, (name, addr, _, stays)) in options.iter().enumerate() {
+            let state = if *stays {
+                "angemeldet"
             } else {
-                "noch nicht gekoppelt"
+                "Anmeldung nötig"
             };
             println!(
                 "  {}) {name}  {}  [{state}]",
@@ -95,7 +106,6 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
                 ctx,
                 crate::host::Options {
                     port: DEFAULT_PORT,
-                    pair: false,
                     bench_mbit: None,
                     fps: 60,
                     bitrate_bps: 20_000_000,
@@ -104,7 +114,7 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
         }
         "i" | "I" => {
             let ip = ask("IP-Adresse des Hosts: ")?;
-            let name = pair_with(&rt, &ctx, &ip)?;
+            let name = crate::ensure_login_in_terminal(&rt, &ctx, &ip, None)?;
             return session::view(rt, ctx, &name);
         }
         _ => {}
@@ -115,19 +125,12 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
         .ok()
         .filter(|n| (1..=options.len()).contains(n))
         .context("ungültige Auswahl")?;
-    let (name, addr, paired) = options[idx - 1].clone();
-    let name = if paired {
-        name
-    } else {
-        let addr = addr.context("Gerät hat keine Adresse")?;
-        pair_with(&rt, &ctx, &addr)?
+    let (name, addr, key, _) = options[idx - 1].clone();
+    let target = match key.and_then(|k| ctx.trust.get(&k)) {
+        Some(_) => name,
+        None => addr.context("Gerät hat keine Adresse")?,
     };
+    let name = crate::ensure_login_in_terminal(&rt, &ctx, &target, key)?;
     println!("\nVerbinde mit „{name}“ …");
     session::view(rt, ctx, &name)
-}
-
-/// Ask the host to pair; the person there confirms. Returns the host's name.
-fn pair_with(rt: &tokio::runtime::Runtime, ctx: &Ctx, addr: &str) -> Result<String> {
-    println!("\nFrage den Host an …");
-    rt.block_on(crate::pair_confirm(ctx, addr, crate::confirm_in_terminal))
 }

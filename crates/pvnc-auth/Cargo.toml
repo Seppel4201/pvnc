@@ -1,0 +1,20 @@
+[package]
+name = "pvnc-auth"
+description = "Check a user name and password against the computer's own accounts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# PAM is loaded at run time: no build dependency, and a missing PAM is an error
+# message instead of a binary that does not start.
+libloading = "0.8"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_WindowsProgramming"] }

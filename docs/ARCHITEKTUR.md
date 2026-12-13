@@ -45,14 +45,27 @@ Capture ─► Encoder ─► Fragmenter ─► WireGuard/UDP ─► Reassembler
 - Geplant: Vorwärtsfehlerkorrektur (FEC) für große Keyframes, Intra-Refresh statt
   voller IDR-Frames, adaptive Bitrate anhand der Receiver-Reports, Paket-Pacing.
 
-## Kopplung
+## Anmeldung
 
-1. Host zeigt einen 6-stelligen Code und öffnet TCP auf demselben Port.
-2. Viewer und Host führen SPAKE2 (Ed25519) mit dem Code aus und erhalten einen
-   gemeinsamen Schlüssel, ohne den Code zu übertragen.
-3. Beide schicken ihren WireGuard-Public-Key verschlüsselt (ChaCha20-Poly1305) mit
-   diesem Schlüssel. Ein falscher Code führt zu einem Entschlüsselungsfehler.
-4. Nach 3 Fehlversuchen oder 5 Minuten schließt der Host das Kopplungsfenster.
+Angemeldet wird mit einem Benutzerkonto des Host-Rechners (`pvnc-pair::login`,
+Passwortprüfung in `pvnc-auth`).
+
+1. Der Viewer öffnet TCP auf dem Port des Hosts. Der Host schickt seinen
+   WireGuard-Public-Key und seinen Namen.
+2. Der Viewer prüft den Schlüssel: Kennt er den Host schon (Liste oder Scan) und der
+   Schlüssel weicht ab, bricht er ab, ohne das Passwort zu senden. Beim ersten Mal
+   gilt Trust on first use, das Startfenster zeigt den Fingerprint.
+3. Der Viewer schickt einen frischen Ephemeral-Key, seinen eigenen Public Key und,
+   mit ChaCha20-Poly1305 verschlüsselt, Benutzername, Passwort, Gerätename und
+   „Angemeldet bleiben“. Der Schlüssel ist SHA-256 über DH(ephemeral, host),
+   DH(viewer, host) und alle drei Public Keys, getrennt je Richtung. So kann nur der
+   Host lesen, und der Host weiß, dass der Absender den Viewer-Schlüssel besitzt.
+4. Der Host prüft beim Betriebssystem (Windows `LogonUserW`, sonst PAM) und
+   antwortet verschlüsselt: OK, falsch oder gesperrt. Nach jedem Fehlversuch
+   2 Sekunden Pause, nach 5 Fehlversuchen je Adresse 10 Minuten Sperre.
+5. Bei Erfolg trägt der Host den Viewer-Schlüssel in seine Trust-Liste ein: dauerhaft
+   mit „Angemeldet bleiben“, sonst nur im Speicher. Solche Einträge verschwinden mit
+   dem Ende der Sitzung oder nach 2 Minuten ohne Sitzung.
 
 ## Fernzugriff von außen (später)
 

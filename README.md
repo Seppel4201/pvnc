@@ -47,7 +47,7 @@ Klassisches VNC schickt Bildkacheln über TCP. Bei Bewegung ruckelt es, und ein 
 | Transport | TCP, der Viewer fragt Bilder an | UDP, der Host schickt jedes Bild sofort |
 | Paketverlust | blockiert alles | betroffenes Bild wird verworfen, neues Keyframe angefordert |
 | Verschlüsselung | je nach Server und Einstellung | WireGuard, immer an |
-| Einrichtung | IP-Adresse, Port, Passwort | automatische Suche, einmal koppeln |
+| Einrichtung | IP-Adresse, Port, eigenes VNC-Passwort | automatische Suche, Anmeldung mit dem vorhandenen Benutzerkonto |
 
 ## Download
 
@@ -82,27 +82,25 @@ Alle Versionen stehen unter [Releases](../../releases). Entpacken und `pvnc` bzw
 
 <p align="center"><img src="docs/img/start.png" alt="Startfenster: gefundener Rechner Büro-PC, Netzwerk-Scan, Verbinden per IP-Adresse, Freigabe und Tastatur" width="460"></p>
 
-**3. Beim ersten Mal bestätigen.** Beide Rechner zeigen dieselbe sechsstellige Zahl. Stimmt sie überein, auf dem einen Rechner **Code stimmt überein** und auf dem anderen **Erlauben** klicken. Ab dann verbinden sich die beiden Geräte ohne Nachfrage.
+**3. Anmelden.** Gib Benutzername und Passwort ein, mit denen du dich am anderen Rechner anmeldest (Windows-, Mac- oder Linux-Konto). Mit **Angemeldet bleiben** verbindet sich dein Gerät künftig ohne Nachfrage. Ohne Haken fragt PVNC bei jeder Verbindung erneut nach dem Passwort.
 
-<p align="center"><img src="docs/img/pairing.png" alt="Links die Verbindungsanfrage am freigebenden Rechner, rechts derselbe Code 340 682 am anfragenden Rechner" width="900"></p>
+<p align="center"><img src="docs/img/login.png" alt="Anmeldedialog: Benutzername, Passwort und Kästchen „Angemeldet bleiben“ für den Rechner Büro-PC" width="460"></p>
 
 **4. Loslegen.** Das Fenster mit dem entfernten Bildschirm öffnet sich, Maus und Tastatur funktionieren sofort.
 
-**Andere Netze (VLANs):** Unter *Weitere Netze scannen* lassen sich Netze hinter dem Router eintragen, z. B. `192.168.20.0/24`. Dafür muss die Firewall zwischen den Netzen UDP 47500 und 47501 sowie TCP 47500 (einmalig zum Koppeln) erlauben.
+**Andere Netze (VLANs):** Unter *Weitere Netze scannen* lassen sich Netze hinter dem Router eintragen, z. B. `192.168.20.0/24`. Dafür muss die Firewall zwischen den Netzen UDP 47500 und 47501 sowie TCP 47500 (für die Anmeldung) erlauben.
 
 <details>
 <summary><b>Lieber per Kommandozeile?</b></summary>
 
 ```sh
 # Rechner, der gesteuert werden soll
-pvnc host                         # Anfragen neuer Geräte hier mit j bestätigen
-pvnc host --pair                  # zusätzlich 6-stelliger Code, falls niemand am Host sitzt
+pvnc host                         # freigeben; Anmeldung mit einem Konto dieses Rechners
 
 # Dein Rechner
 pvnc discover                     # PVNC-Rechner im Netz anzeigen
-pvnc pair "Mac mini"              # einmalig koppeln, am Host bestätigen (Name oder IP)
-pvnc pair "Mac mini" 123456       # oder mit dem Code von `pvnc host --pair`
-pvnc view "Mac mini"              # Fenster öffnen und steuern
+pvnc login "Mac mini" -u anna --keep   # anmelden und angemeldet bleiben (Name oder IP)
+pvnc view "Mac mini"              # Fenster öffnen und steuern (fragt sonst nach dem Passwort)
 ```
 
 | Befehl | Zweck |
@@ -110,7 +108,7 @@ pvnc view "Mac mini"              # Fenster öffnen und steuern
 | `pvnc host --fps 60 --bitrate 20` | Bildrate und Bitrate (Mbit/s) des Hosts |
 | `pvnc host --bench 30` | Test-Stream statt Bildschirm, um das Netz zu messen |
 | `pvnc connect "Mac mini"` | Verbindung ohne Fenster: zeigt fps, Datenrate, Umlaufzeit, Verluste |
-| `pvnc devices` / `pvnc unpair "Name"` | gekoppelte Geräte anzeigen oder entfernen |
+| `pvnc devices` / `pvnc forget "Name"` | bekannte Geräte anzeigen oder vergessen |
 | `pvnc id` | eigenen Namen und Fingerprint anzeigen |
 
 </details>
@@ -124,12 +122,14 @@ Für Spiele, oder wenn beide Seiten dasselbe Layout haben, gibt es den Modus **T
 ## Sicherheit
 
 - **WireGuard** (Noise IK, Curve25519, ChaCha20-Poly1305) über Mullvads [GotaTun](https://github.com/mullvad/gotatun), direkt im Programm.
-- **Kopplung per Bestätigung:** Beide Geräte zeigen dieselbe sechsstellige Zahl, berechnet aus beiden Schlüsseln und je einem Zufallswert. Der Host legt sich auf seinen Zufallswert fest, bevor er den des Viewers kennt, daher kann ein Angreifer im Netz die Zahlen nicht passend machen (Chance 1 zu 1 000 000). Vertraut wird erst, wenn am Host „Erlauben“ und am Viewer „Code stimmt überein“ geklickt wurde.
-- **Kopplung per Code** (`pvnc host --pair`, wenn niemand am Host sitzt): SPAKE2, der Code wird nie übertragen und lässt sich nicht offline erraten. Nach 3 Fehlversuchen oder 5 Minuten ist der Code ungültig.
-- **Nur gekoppelte Geräte** kommen durch. Fremde Handshakes verwirft der Endpunkt, bevor er Zustand anlegt.
+- **Anmeldung mit dem Benutzerkonto des Hosts:** Der Host prüft Benutzername und Passwort beim Betriebssystem (Windows `LogonUser`, macOS und Linux PAM). PVNC speichert keine Passwörter.
+- **Das Passwort verlässt dein Gerät nur verschlüsselt,** und zwar für den öffentlichen Schlüssel des Hosts (X25519 + ChaCha20-Poly1305). Nur der echte Host kann es lesen. Kennt der Viewer den Host schon und dessen Schlüssel hat sich geändert, sendet er das Passwort gar nicht erst. Bei der allerersten Anmeldung zeigt das Startfenster den Fingerprint des Hosts (wie bei SSH).
+- **Schutz vor Raten:** Nach jedem falschen Passwort wartet der Host 2 Sekunden. Nach 5 Fehlversuchen ist die Adresse für 10 Minuten gesperrt.
+- **Angemeldet bleiben:** Mit Haken merkt sich der Host den Schlüssel deines Geräts. Ohne Haken gilt die Anmeldung nur für die nächste Sitzung und wird danach verworfen (auch nach 2 Minuten, wenn keine Sitzung folgt).
+- **Nur angemeldete Geräte** kommen durch. Fremde Handshakes verwirft der Endpunkt, bevor er Zustand anlegt.
 - Die Suche (mDNS/Bonjour und der Netzwerk-Scan über UDP 47501) verrät nur Name, Port und öffentlichen Schlüssel. Scan-Anfragen beantwortet der Host nur aus privaten Netzen.
-- **Ports:** UDP 47500 für Sitzungen, UDP 47501 für den Netzwerk-Scan, TCP 47500 für Kopplungsanfragen. Im LAN ist keine Router-Einstellung nötig. Beim ersten Start fragt eventuell die Firewall.
-- Schlüssel und gekoppelte Geräte liegen nur für deinen Benutzer lesbar unter `~/Library/Application Support/de.pvnc.pvnc/` (macOS), `%APPDATA%\pvnc\pvnc\config\` (Windows) bzw. `~/.config/pvnc/` (Linux).
+- **Ports:** UDP 47500 für Sitzungen, UDP 47501 für den Netzwerk-Scan, TCP 47500 für die Anmeldung. Im LAN ist keine Router-Einstellung nötig. Beim ersten Start fragt eventuell die Firewall.
+- Schlüssel und bekannte Geräte liegen nur für deinen Benutzer lesbar unter `~/Library/Application Support/de.pvnc.pvnc/` (macOS), `%APPDATA%\pvnc\pvnc\config\` (Windows) bzw. `~/.config/pvnc/` (Linux).
 
 ## Selbst bauen
 
@@ -147,8 +147,9 @@ Aufbau des Codes (Details in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md)):
 |---|---|
 | `pvnc-proto` | Nachrichten, Eingabe-Events, Video-Fragmentierung und verlusttolerante Reassemblierung |
 | `pvnc-net` | verschlüsselter UDP-Endpunkt auf Basis von WireGuard |
-| `pvnc-pair` | Kopplung (Bestätigung oder SPAKE2-Code) und Liste vertrauter Geräte |
-| `pvnc-discovery` | LAN-Suche per mDNS |
+| `pvnc-pair` | verschlüsselte Anmeldung und Liste vertrauter Geräte |
+| `pvnc-auth` | Passwortprüfung beim Betriebssystem (Windows, PAM) |
+| `pvnc-discovery` | LAN-Suche per mDNS und Netzwerk-Scan |
 | `pvnc-media` | Bildschirmaufnahme, Encoding, Eingabe, Videoanzeige je Betriebssystem |
 | `pvnc-viewer` | Viewer-Fenster: Anzeige und Erfassung von Maus und Tastatur |
 | `pvnc-cli` | `pvnc`: Host und Viewer in einem Programm |
@@ -159,7 +160,7 @@ Beiträge sind willkommen. Fehler und Wünsche bitte als [Issue](../../issues) m
 
 **PVNC** is a fast, secure remote desktop for macOS, Windows and Linux on your local network. It streams the screen as low-latency H.264 video over UDP, encrypted with WireGuard built into the program. There is one standalone binary per system: no port forwarding, no server, no account, no subscription.
 
-Download the [latest release](../../releases/latest) and double-click `pvnc`: a window lists every PVNC computer on the network (a scan button and manual IP entry are there too, and other VLANs can be added). Click *Start sharing* on the computer to be controlled and *Connect* on yours. The first time, both screens show the same 6-digit number; confirm it on both sides and the two devices trust each other from then on. The keyboard defaults to text mode, so your local layout (QWERTZ, AZERTY, …) is what arrives on the other side. Licensed under GPL-3.0-or-later.
+Download the [latest release](../../releases/latest) and double-click `pvnc`: a window lists every PVNC computer on the network (a scan button and manual IP entry are there too, and other VLANs can be added). Click *Start sharing* on the computer to be controlled and *Connect* on yours. Log in with the user name and password of the other computer's own account (Windows, macOS or Linux). Tick *Stay logged in* to connect without asking next time; otherwise PVNC asks for the password on every connection. The password is encrypted to the host's key and checked by its operating system; PVNC stores no passwords. The keyboard defaults to text mode, so your local layout (QWERTZ, AZERTY, …) is what arrives on the other side. Licensed under GPL-3.0-or-later.
 
 ## Lizenz
 

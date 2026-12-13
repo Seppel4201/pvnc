@@ -222,8 +222,8 @@
   <div class="wrap">
     <h2 data-de>In einer Minute verbunden</h2>
     <h2 data-en>Connected in a minute</h2>
-    <p class="sub" data-de>Einmal koppeln, danach reicht ein Doppelklick.</p>
-    <p class="sub" data-en>Pair once, then a double-click is all it takes.</p>
+    <p class="sub" data-de>Anmelden mit dem Konto, das du schon hast.</p>
+    <p class="sub" data-en>Log in with the account you already have.</p>
     <div class="steps">
       <div class="card step">
         <h3 data-de>Rechner freigeben</h3><h3 data-en>Share a computer</h3>
@@ -232,10 +232,10 @@
         <pre>pvnc host</pre>
       </div>
       <div class="card step">
-        <h3 data-de>Verbinden und bestätigen</h3><h3 data-en>Connect and confirm</h3>
-        <p data-de>Auf deinem Rechner den gefundenen Rechner wählen. Beim ersten Mal zeigen beide dieselbe Zahl: hier bestätigen, dort erlauben.</p>
-        <p data-en>Pick the computer on yours. The first time, both show the same number: confirm here, allow there.</p>
-        <pre>pvnc pair "Mac mini"</pre>
+        <h3 data-de>Verbinden und anmelden</h3><h3 data-en>Connect and log in</h3>
+        <p data-de>Auf deinem Rechner den gefundenen Rechner wählen und mit Benutzername und Passwort des anderen Rechners anmelden. Mit „Angemeldet bleiben“ entfällt das künftig.</p>
+        <p data-en>Pick the computer on yours and log in with that computer's user name and password. Tick “Stay logged in” to skip this next time.</p>
+        <pre>pvnc login "Mac mini" --keep</pre>
       </div>
       <div class="card step">
         <h3 data-de>Loslegen</h3><h3 data-en>Go</h3>
@@ -258,7 +258,7 @@
       <tbody>
         <tr><td data-de>Übertragung</td><td data-en>Transport</td><td class="yes" data-de>H.264-Video über UDP</td><td class="yes" data-en>H.264 video over UDP</td><td class="no" data-de>Bildkacheln über TCP</td><td class="no" data-en>Screen tiles over TCP</td></tr>
         <tr><td data-de>Verschlüsselung</td><td data-en>Encryption</td><td class="yes" data-de>Immer, WireGuard eingebaut</td><td class="yes" data-en>Always, WireGuard built in</td><td class="no" data-de>Je nach Server und Einstellung</td><td class="no" data-en>Depends on server and settings</td></tr>
-        <tr><td data-de>Anmeldung</td><td data-en>Authentication</td><td class="yes" data-de>Schlüsselpaar, einmal per Bestätigung gekoppelt</td><td class="yes" data-en>Key pair, paired once by confirmation</td><td class="no" data-de>Meist ein Passwort</td><td class="no" data-en>Usually a password</td></tr>
+        <tr><td data-de>Anmeldung</td><td data-en>Authentication</td><td class="yes" data-de>Konto des Host-Rechners, Passwort für den Host-Schlüssel verschlüsselt</td><td class="yes" data-en>Host computer's account, password encrypted to the host key</td><td class="no" data-de>Meist ein Passwort</td><td class="no" data-en>Usually a password</td></tr>
         <tr><td data-de>Einrichtung</td><td data-en>Setup</td><td class="yes" data-de>Automatische Suche im LAN</td><td class="yes" data-en>Automatic LAN discovery</td><td class="no" data-de>IP-Adresse und Port eintragen</td><td class="no" data-en>Enter IP address and port</td></tr>
         <tr><td data-de>Kosten</td><td data-en>Cost</td><td class="yes" data-de>Kostenlos, Open Source</td><td class="yes" data-en>Free, open source</td><td class="no" data-de>Je nach Anbieter</td><td class="no" data-en>Depends on vendor</td></tr>
       </tbody>
@@ -270,17 +270,17 @@
   <div class="wrap">
     <h2 data-de>Sicher ab Werk</h2>
     <h2 data-en>Secure by default</h2>
-    <p class="sub" data-de>Nur gekoppelte Geräte kommen überhaupt durch. Alles andere verwirft der WireGuard-Endpunkt, bevor PVNC es sieht.</p>
-    <p class="sub" data-en>Only paired devices get through at all. The WireGuard endpoint drops everything else before PVNC sees it.</p>
+    <p class="sub" data-de>Nur angemeldete Geräte kommen überhaupt durch. Alles andere verwirft der WireGuard-Endpunkt, bevor PVNC es sieht.</p>
+    <p class="sub" data-en>Only logged-in devices get through at all. The WireGuard endpoint drops everything else before PVNC sees it.</p>
     <details>
-      <summary><span data-de>Wie funktioniert die Kopplung?</span><span data-en>How does pairing work?</span></summary>
-      <p data-de>Beide Geräte zeigen dieselbe 6-stellige Zahl, berechnet aus beiden WireGuard-Schlüsseln und je einem Zufallswert. Der Host legt sich auf seinen Wert fest, bevor er den des anderen kennt, daher kann niemand im Netz die Zahlen passend machen. Vertraut wird erst, wenn beide Seiten bestätigt haben. Ohne jemanden am Host geht es auch per Code (SPAKE2).</p>
-      <p data-en>Both devices show the same 6-digit number, derived from both WireGuard keys and a random value from each side. The host commits to its value before it sees the other one, so nobody on the network can make the numbers match. Trust is only established once both sides confirmed. Without anyone at the host, a code (SPAKE2) works too.</p>
+      <summary><span data-de>Wie funktioniert die Anmeldung?</span><span data-en>How does login work?</span></summary>
+      <p data-de>Du meldest dich mit Benutzername und Passwort des anderen Rechners an. Das Passwort wird für den öffentlichen WireGuard-Schlüssel des Hosts verschlüsselt, nur der echte Host kann es lesen, und sein Betriebssystem prüft es (Windows LogonUser, macOS und Linux PAM). PVNC speichert keine Passwörter. Nach 5 Fehlversuchen ist die Adresse 10 Minuten gesperrt. Mit „Angemeldet bleiben“ merkt sich der Host dein Gerät, sonst gilt die Anmeldung nur für eine Sitzung.</p>
+      <p data-en>You log in with the other computer's user name and password. The password is encrypted to the host's public WireGuard key, so only the real host can read it, and its operating system checks it (Windows LogonUser, macOS and Linux PAM). PVNC stores no passwords. After 5 failed attempts the address is locked for 10 minutes. With “Stay logged in” the host remembers your device; otherwise the login lasts for one session.</p>
     </details>
     <details>
       <summary><span data-de>Welche Ports werden genutzt?</span><span data-en>Which ports are used?</span></summary>
-      <p data-de>UDP 47500 für die Sitzung, TCP 47500 nur während der Kopplung. Im lokalen Netz ist keine Router-Einstellung nötig.</p>
-      <p data-en>UDP 47500 for sessions, TCP 47500 only while pairing. No router configuration is needed on the local network.</p>
+      <p data-de>UDP 47500 für die Sitzung, UDP 47501 für den Netzwerk-Scan, TCP 47500 für die Anmeldung. Im lokalen Netz ist keine Router-Einstellung nötig.</p>
+      <p data-en>UDP 47500 for sessions, UDP 47501 for the network scan, TCP 47500 for logging in. No router configuration is needed on the local network.</p>
     </details>
     <details>
       <summary><span data-de>Läuft irgendetwas über fremde Server?</span><span data-en>Does anything go through third-party servers?</span></summary>

@@ -27,15 +27,11 @@ pub struct Advertiser {
 }
 
 impl Advertiser {
-    /// Announce this host. `pairing_open` tells viewers that a pairing code is shown.
-    pub fn start(name: &str, port: u16, key: &PeerKey, pairing_open: bool) -> Result<Self> {
+    /// Announce this host.
+    pub fn start(name: &str, port: u16, key: &PeerKey) -> Result<Self> {
         let daemon = ServiceDaemon::new().context("start mDNS")?;
         let host = format!("{}.local.", sanitize_host(name));
-        let props = [
-            ("v", "1".to_owned()),
-            ("pk", B64.encode(key)),
-            ("pair", if pairing_open { "1" } else { "0" }.to_owned()),
-        ];
+        let props = [("v", "1".to_owned()), ("pk", B64.encode(key))];
         let info = ServiceInfo::new(SERVICE_TYPE, name, &host, (), port, &props[..])
             .context("build mDNS record")?
             .enable_addr_auto();
@@ -57,7 +53,6 @@ pub struct DiscoveredHost {
     pub name: String,
     pub key: PeerKey,
     pub addrs: Vec<SocketAddr>,
-    pub pairing_open: bool,
 }
 
 /// Browse the LAN for `wait` and return every host found. Blocking; call from a
@@ -94,7 +89,6 @@ pub fn browse(wait: Duration) -> Result<Vec<DiscoveredHost>> {
                         name: mdns_sd::instance_name_unescaped(&svc.fullname),
                         key,
                         addrs,
-                        pairing_open: svc.get_property_val_str("pair") == Some("1"),
                     },
                 );
             }

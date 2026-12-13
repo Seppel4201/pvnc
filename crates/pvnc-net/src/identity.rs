@@ -45,6 +45,12 @@ impl Identity {
         *self.public.as_bytes()
     }
 
+    /// X25519 shared secret with `peer`, or `None` for a degenerate (low-order) key.
+    pub fn diffie_hellman(&self, peer: &PeerKey) -> Option<[u8; 32]> {
+        let shared = self.secret.diffie_hellman(&PublicKey::from(*peer));
+        shared.was_contributory().then(|| shared.to_bytes())
+    }
+
     pub(crate) fn secret(&self) -> &StaticSecret {
         &self.secret
     }

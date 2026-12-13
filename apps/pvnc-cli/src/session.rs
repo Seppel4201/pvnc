@@ -1,4 +1,4 @@
-//! Viewer side: connect to a paired host, receive video, send input.
+//! Viewer side: connect to a host we logged in to, receive video, send input.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -45,14 +45,8 @@ async fn candidates(device: &pvnc_pair::TrustedDevice, key: PeerKey) -> Vec<Sock
 }
 
 async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
-    let device = ctx.trust.find_by_name(host).or_else(|| {
-        ctx.trust
-            .list()
-            .into_iter()
-            .find(|d| d.last_addr.as_deref() == Some(host))
-    });
-    let Some(device) = device else {
-        bail!("„{host}“ ist nicht gekoppelt. Erst `pvnc pair` ausführen.")
+    let Some(device) = crate::known_device(ctx, host) else {
+        bail!("Bei „{host}“ noch nicht angemeldet. Erst `pvnc login` ausführen.")
     };
     let key = device.key().context("ungültiger Schlüssel")?;
     let addrs = candidates(&device, key).await;
@@ -87,7 +81,11 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
         }
     }
     let Some((ep, mut events, addr)) = connected else {
-        bail!("„{}“ antwortet nicht (versucht: {addrs:?})", device.name)
+        bail!(
+            "„{}“ antwortet nicht (versucht: {addrs:?}). Läuft dort die Freigabe? Falls ja, \
+             bitte neu anmelden.",
+            device.name
+        )
     };
     let _ = ctx.trust.set_last_addr(&key, &addr.to_string());
 

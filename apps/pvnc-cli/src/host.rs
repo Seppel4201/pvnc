@@ -1,4 +1,4 @@
-//! Host side: share this machine's screen with paired viewers.
+//! Host side: share this machine's screen with viewers that logged in.
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use pvnc_discovery::Advertiser;
 use pvnc_net::{Endpoint, Event, PeerKey, fingerprint};
-use pvnc_pair::{PairingCode, TrustedDevice};
+use pvnc_pair::TrustedDevice;
 use pvnc_proto::message::Codec;
 use pvnc_proto::{Control, Datagram, Fragmenter, InputEvent, PROTOCOL_VERSION};
 use tokio::net::TcpListener;
@@ -19,7 +19,6 @@ use crate::Ctx;
 
 pub struct Options {
     pub port: u16,
-    pub pair: bool,
     pub bench_mbit: Option<f64>,
     pub fps: u32,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -39,7 +38,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     let my_key = ctx.identity.public_key();
     let (endpoint, mut events) =
         pvnc_net::Endpoint::bind(bind, ctx.identity.clone(), ctx.trust.clone()).await?;
-    let _adv = Advertiser::start(&ctx.name, port, &my_key, opts.pair)
+    let _adv = Advertiser::start(&ctx.name, port, &my_key)
         .map_err(|e| tracing::warn!("mDNS nicht verfügbar: {e:#}"))
         .ok();
     // Answers the "scan" of viewers on networks without multicast (and other VLANs).
@@ -52,7 +51,10 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     if opts.bench_mbit.is_none() {
         check_permissions();
     }
-    start_pairing(&ctx, bind.ip(), port, my_key, opts.pair).await?;
+    let (temp_tx, mut temp_rx) = tokio::sync::mpsc::unbounded_channel();
+    start_logins(&ctx, bind.ip(), port, temp_tx).await?;
+    // Temporary logins not yet used for a session, with the time they were granted.
+    let mut unused: Vec<(PeerKey, Instant)> = Vec::new();
 
     let mut session: Option<Session> = None;
     let mut last_failure: Option<(PeerKey, Instant, String)> = None;
@@ -60,11 +62,24 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     loop {
         let ev = tokio::select! {
             ev = events.recv() => match ev { Some(e) => e, None => return Ok(()) },
+            Some(k) = temp_rx.recv() => {
+                unused.retain(|(p, _)| *p != k);
+                unused.push((k, Instant::now()));
+                continue;
+            }
             _ = tick.tick() => {
                 if session.as_ref().is_some_and(|s| s.last_seen.elapsed() > VIEWER_TIMEOUT) {
                     println!("Viewer antwortet nicht mehr, Sitzung beendet");
-                    session = None;
+                    end_session(&ctx, &endpoint, &mut session);
                 }
+                unused.retain(|(p, at)| {
+                    let expired = at.elapsed() > UNUSED_LOGIN_TTL
+                        && session.as_ref().is_none_or(|s| s.peer != *p);
+                    if expired {
+                        forget_if_temporary(&ctx, &endpoint, p);
+                    }
+                    !expired
+                });
                 continue;
             }
         };
@@ -75,7 +90,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
             }
             Event::PeerDown(k) => {
                 if session.as_ref().is_some_and(|s| s.peer == k) {
-                    session = None;
+                    end_session(&ctx, &endpoint, &mut session);
                 }
             }
             Event::Data { peer, payload } => {
@@ -121,9 +136,10 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                                 .await?;
                             continue;
                         }
-                        session = None; // stop a session of another viewer first
+                        end_session(&ctx, &endpoint, &mut session); // stop another viewer's session first
                         match Session::start(&endpoint, peer, &opts, max_width, max_height).await {
                             Ok(s) => {
+                                unused.retain(|(p, _)| *p != peer);
                                 println!(
                                     "Sitzung gestartet von {viewer_name}: {}x{} @ {} fps",
                                     s.width, s.height, opts.fps
@@ -163,7 +179,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                     Datagram::Control(Control::Bye) => {
                         if session.as_ref().is_some_and(|s| s.peer == peer) {
                             println!("Sitzung beendet");
-                            session = None;
+                            end_session(&ctx, &endpoint, &mut session);
                         }
                     }
                     Datagram::Input(ev) => {
@@ -178,97 +194,86 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     }
 }
 
-/// Line the start window recognises as a pairing request (fields separated by tabs).
-pub const REQUEST_TAG: &str = "@@PVNC-ANFRAGE@@";
-/// Line that tells the start window the request is over (answered or timed out).
-pub const REQUEST_DONE_TAG: &str = "@@PVNC-ANFRAGE-ENDE@@";
+/// A login without "stay logged in" that was never used for a session expires after this.
+const UNUSED_LOGIN_TTL: Duration = Duration::from_secs(120);
 
-/// Pairing is always possible by confirmation at this computer; with `--pair` also by
-/// a 6-digit code for 5 minutes (when nobody is at the host to confirm).
-async fn start_pairing(
+/// Viewers log in with a user name and password of this computer. With "stay logged in"
+/// the viewer is trusted permanently, otherwise only for the next session; the keys of
+/// such temporary logins are sent to `temporary` so the main loop can forget them.
+async fn start_logins(
     ctx: &Ctx,
     ip: IpAddr,
     port: u16,
-    my_key: PeerKey,
-    with_code: bool,
+    temporary: tokio::sync::mpsc::UnboundedSender<PeerKey>,
 ) -> Result<()> {
     let listener = TcpListener::bind(SocketAddr::new(ip, port)).await?;
-    let window = with_code.then(|| {
-        let code = PairingCode::generate();
-        println!("\nKopplungscode: {code}   (gültig 5 Minuten)\n");
-        pvnc_pair::CodeWindow {
-            code,
-            until: std::time::Instant::now() + Duration::from_secs(300),
+    match pvnc_auth::current_user() {
+        Some(user) => {
+            println!("Anmeldung mit Benutzername und Passwort dieses Rechners (z. B. „{user}“).")
         }
-    });
-    println!("Neue Geräte können sich verbinden, sobald du die Anfrage hier bestätigst.");
-    let answers = stdin_lines();
+        None => println!("Anmeldung mit Benutzername und Passwort dieses Rechners."),
+    }
     let trust = ctx.trust.clone();
+    let identity = ctx.identity.clone();
     let name = ctx.name.clone();
     tokio::spawn(async move {
-        let decide = |req: pvnc_pair::Request| {
-            let answers = answers.clone();
-            async move { ask_user(&req, &answers).await }
+        let check = |req: &pvnc_pair::LoginRequest| {
+            let (user, password) = (req.user.clone(), req.password.clone());
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut password = password;
+                    let r = pvnc_auth::verify(&user, &password);
+                    // SAFETY: zero bytes are valid UTF-8.
+                    unsafe { password.as_bytes_mut().fill(0) };
+                    match r {
+                        Ok(ok) => ok,
+                        Err(e) => {
+                            eprintln!("Passwortprüfung fehlgeschlagen: {e:#}");
+                            false
+                        }
+                    }
+                })
+                .await
+                .unwrap_or(false)
+            }
         };
-        let paired = |dev: pvnc_pair::PairingOutcome| {
-            let mut t = TrustedDevice::new(&dev.name, &dev.key);
-            t.last_addr = Some(dev.addr.ip().to_string());
+        let granted = |req: &pvnc_pair::LoginRequest| {
+            let mut t = TrustedDevice::new(&req.name, &req.key);
+            t.last_addr = Some(req.addr.ip().to_string());
+            t.temporary = !req.keep;
             match trust.add(t) {
-                Ok(()) => println!("Gekoppelt mit „{}“ ({})", dev.name, fingerprint(&dev.key)),
+                Ok(()) => {
+                    let how = if req.keep {
+                        "angemeldet bleiben"
+                    } else {
+                        "einmalig"
+                    };
+                    println!(
+                        "Angemeldet: „{}“ als {} ({how}, {})",
+                        req.name,
+                        req.user,
+                        fingerprint(&req.key)
+                    );
+                    if !req.keep {
+                        let _ = temporary.send(req.key);
+                    }
+                }
                 Err(e) => eprintln!("Speichern fehlgeschlagen: {e:#}"),
             }
         };
-        if let Err(e) = pvnc_pair::serve_host(listener, my_key, name, window, decide, paired).await
-        {
-            eprintln!("Kopplung nicht mehr möglich: {e:#}");
+        if let Err(e) = pvnc_pair::serve_logins(listener, identity, name, check, granted).await {
+            eprintln!("Anmeldung nicht mehr möglich: {e:#}");
         }
     });
     Ok(())
 }
 
-type Answers = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>>;
-
-/// Lines typed at the host (or sent by the start window), read on a plain thread.
-fn stdin_lines() -> Answers {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        use std::io::BufRead;
-        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    Arc::new(tokio::sync::Mutex::new(rx))
-}
-
-async fn ask_user(req: &pvnc_pair::Request, answers: &Answers) -> bool {
-    let mut rx = answers.lock().await;
-    while rx.try_recv().is_ok() {} // drop anything typed before the question
-    println!(
-        "{REQUEST_TAG}\t{}\t{}\t{}\t{}",
-        req.name,
-        req.code,
-        fingerprint(&req.key),
-        req.addr.ip()
-    );
-    println!(
-        "\nVerbindungsanfrage von „{}“ ({}, {}).\nAuf dem anderen Gerät muss der Code {} stehen.\nErlauben? [j/N]",
-        req.name,
-        req.addr.ip(),
-        fingerprint(&req.key),
-        req.code
-    );
-    let answer = tokio::time::timeout(pvnc_pair::DECISION_TIMEOUT, rx.recv()).await;
-    println!("{REQUEST_DONE_TAG}");
-    let yes = matches!(
-        answer,
-        Ok(Some(ref a)) if matches!(a.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes")
-    );
-    if !yes {
-        println!("Anfrage abgelehnt.");
+/// Forget a viewer that logged in without "stay logged in".
+fn forget_if_temporary(ctx: &Ctx, endpoint: &Endpoint, peer: &PeerKey) {
+    if ctx.trust.get(peer).is_some_and(|d| d.temporary) {
+        let _ = ctx.trust.remove(peer);
+        endpoint.remove_peer(peer);
     }
-    yes
 }
 
 #[cfg(target_os = "macos")]
@@ -300,6 +305,15 @@ fn check_permissions() {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn check_permissions() {}
+
+/// Stop the running session; a viewer without "stay logged in" must log in again.
+fn end_session(ctx: &Ctx, endpoint: &Endpoint, session: &mut Option<Session>) {
+    if let Some(s) = session.take() {
+        let peer = s.peer;
+        drop(s);
+        forget_if_temporary(ctx, endpoint, &peer);
+    }
+}
 
 enum Source {
     Synthetic(Arc<Notify>),

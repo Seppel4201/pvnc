@@ -20,6 +20,15 @@ pub struct TrustedDevice {
     /// Last known address, used to reconnect when mDNS is unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_addr: Option<String>,
+    /// Viewer side: a host whose login was not kept; the password is asked again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_each_time: bool,
+    /// Viewer side: the user name of the last login, offered next time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Host side: admitted for one session only; never saved.
+    #[serde(skip)]
+    pub temporary: bool,
 }
 
 impl TrustedDevice {
@@ -33,6 +42,9 @@ impl TrustedDevice {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
             last_addr: None,
+            login_each_time: false,
+            user: None,
+            temporary: false,
         }
     }
 
@@ -123,7 +135,14 @@ impl TrustStore {
     }
 
     fn save(&self) -> Result<()> {
-        let json = serde_json::to_vec_pretty(&*self.devices.read())?;
+        let saved: Vec<TrustedDevice> = self
+            .devices
+            .read()
+            .iter()
+            .filter(|d| !d.temporary)
+            .cloned()
+            .collect();
+        let json = serde_json::to_vec_pretty(&saved)?;
         write_private(&self.path, &json)
     }
 }
@@ -195,6 +214,22 @@ mod tests {
         assert_eq!(s.find_by_name("büro-pc").map(|d| d.key()), Some(Some(key)));
         assert!(s.remove(&key).unwrap());
         assert!(!s.is_authorized(&key));
+    }
+
+    #[test]
+    fn temporary_devices_are_never_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trusted.json");
+        let key = Identity::generate().public_key();
+        {
+            let s = TrustStore::open(&path).unwrap();
+            let mut d = TrustedDevice::new("Gast", &key);
+            d.temporary = true;
+            s.add(d).unwrap();
+            assert!(s.is_authorized(&key), "admitted for this session");
+        }
+        let s = TrustStore::open(&path).unwrap();
+        assert!(!s.is_authorized(&key), "gone after a restart");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use pvnc_discovery::DiscoveredHost;
 use pvnc_net::{Identity, PeerKey, fingerprint};
-use pvnc_pair::{PairingCode, TrustStore, TrustedDevice, load_or_create_identity};
+use pvnc_pair::{TrustStore, TrustedDevice, load_or_create_identity};
 
 pub const DEFAULT_PORT: u16 = 47500;
 
@@ -44,9 +44,6 @@ enum Cmd {
     Host {
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
-        /// Kopplungscode anzeigen, damit sich ein neues Gerät koppeln kann
-        #[arg(long)]
-        pair: bool,
         /// Statt des Bildschirms einen Test-Stream mit so vielen Mbit/s senden
         #[arg(long)]
         bench: Option<f64>,
@@ -61,18 +58,28 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         seconds: u64,
     },
-    /// Mit einem Host koppeln (Name aus `discover` oder IP[:Port])
+    /// Bei einem Host anmelden (Name aus `discover` oder IP[:Port])
     ///
-    /// Ohne Code: Anfrage, die am Host bestätigt wird (beide Geräte zeigen dieselbe Zahl).
-    /// Mit Code: der Code, den `pvnc host --pair` anzeigt.
-    Pair { host: String, code: Option<String> },
-    /// Fenster öffnen und einen gekoppelten Host steuern
+    /// Mit Benutzername und Passwort des Host-Rechners. Das Passwort wird abgefragt.
+    Login {
+        host: String,
+        /// Benutzername auf dem Host-Rechner
+        #[arg(long, short)]
+        user: Option<String>,
+        /// Angemeldet bleiben (sonst gilt die Anmeldung nur für die nächste Sitzung)
+        #[arg(long)]
+        keep: bool,
+    },
+    /// Fenster öffnen und einen Host steuern (fragt bei Bedarf nach der Anmeldung)
     View {
         host: String,
         /// Tastatur: text = Layout dieses Rechners (Standard), scancode = Layout des Hosts.
         /// Wird gespeichert und gilt auch für spätere Verbindungen.
         #[arg(long, value_enum)]
         keyboard: Option<settings::Keyboard>,
+        /// Nicht nach der Anmeldung fragen (das Startfenster hat schon angemeldet)
+        #[arg(long, hide = true)]
+        logged_in: bool,
     },
     /// Verbindung ohne Fenster testen: misst fps, Datenrate, RTT und Verluste
     Connect {
@@ -81,10 +88,11 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         seconds: u64,
     },
-    /// Gekoppelte Geräte anzeigen
+    /// Bekannte Geräte anzeigen
     Devices,
-    /// Kopplung entfernen
-    Unpair { name: String },
+    /// Gerät vergessen (Anmeldung wird gelöscht)
+    #[command(alias = "unpair")]
+    Forget { name: String },
 }
 
 pub struct Ctx {
@@ -144,12 +152,21 @@ fn main() -> Result<()> {
         .build()?;
     match cli.cmd {
         // The window must own the main thread (macOS requirement).
-        Some(Cmd::View { host, keyboard }) => {
+        Some(Cmd::View {
+            host,
+            keyboard,
+            logged_in,
+        }) => {
             if let Some(k) = keyboard {
                 let mut s = settings::Settings::load(&ctx.dir);
                 s.keyboard = k;
                 s.save(&ctx.dir)?;
             }
+            let host = if logged_in {
+                host
+            } else {
+                ensure_login_in_terminal(&rt, &ctx, &host, None)?
+            };
             session::view(rt, ctx, &host)
         }
         Some(cmd) => rt.block_on(run(ctx, cmd)),
@@ -198,7 +215,6 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
         }
         Cmd::Host {
             port,
-            pair,
             bench,
             fps,
             bitrate,
@@ -207,7 +223,6 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
                 ctx,
                 host::Options {
                     port,
-                    pair,
                     bench_mbit: bench,
                     fps,
                     bitrate_bps: (bitrate * 1e6) as u32,
@@ -221,19 +236,14 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
                 println!("Keine Hosts gefunden.");
             }
             for h in hosts {
-                let paired = if ctx.trust.get(&h.key).is_some() {
-                    "gekoppelt"
-                } else {
-                    "neu"
-                };
-                let pairing = if h.pairing_open {
-                    ", Kopplung offen"
-                } else {
-                    ""
+                let state = match ctx.trust.get(&h.key) {
+                    Some(d) if !d.login_each_time => "angemeldet",
+                    Some(_) => "bekannt",
+                    None => "neu",
                 };
                 let addr = h.addrs.first().map(|a| a.to_string()).unwrap_or_default();
                 println!(
-                    "{:<24} {:<22} {} ({paired}{pairing})",
+                    "{:<24} {:<22} {} ({state})",
                     h.name,
                     addr,
                     fingerprint(&h.key)
@@ -241,13 +251,16 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Pair {
-            host,
-            code: Some(code),
-        } => pair(&ctx, &host, &code).await.map(drop),
-        Cmd::Pair { host, code: None } => pair_confirm(&ctx, &host, confirm_in_terminal)
-            .await
-            .map(drop),
+        Cmd::Login { host, user, keep } => {
+            let user = match user {
+                Some(u) => u,
+                None => tokio::task::spawn_blocking(|| ask_line("Benutzername: ")).await??,
+            };
+            let password = tokio::task::spawn_blocking(ask_password).await??;
+            let name = login_to(&ctx, &host, None, &user, &password, keep).await?;
+            println!("Verbinden mit: pvnc view \"{name}\"");
+            Ok(())
+        }
         Cmd::Connect { host, seconds } => session::measure(ctx, &host, seconds).await,
         Cmd::Devices => {
             for d in ctx.trust.list() {
@@ -260,14 +273,14 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Unpair { name } => {
+        Cmd::Forget { name } => {
             let d = ctx
                 .trust
                 .find_by_name(&name)
                 .context("Gerät nicht gefunden")?;
             ctx.trust
                 .remove(&d.key().context("ungültiger Schlüssel")?)?;
-            println!("Kopplung mit {} entfernt.", d.name);
+            println!("„{}“ vergessen.", d.name);
             Ok(())
         }
         Cmd::View { .. } => unreachable!("handled in main"),
@@ -295,51 +308,107 @@ pub async fn resolve(host: &str, expected_key: Option<PeerKey>) -> Result<Socket
     found.addrs.first().copied().context("Host ohne Adresse")
 }
 
-/// Pair with `host` using the code shown there. Returns the host's name.
-/// Show the number and ask in the terminal whether the host shows the same one.
-pub async fn confirm_in_terminal(code: pvnc_pair::ConfirmCode, host: String) -> bool {
+/// Log in to `host` with an account of the host computer and remember the host.
+/// `expected` is the key the host is known by (from the device list or the scan); the
+/// password is only sent to a host with that key. Returns the host's name.
+pub async fn login_to(
+    ctx: &Ctx,
+    host: &str,
+    expected: Option<PeerKey>,
+    user: &str,
+    password: &str,
+    keep: bool,
+) -> Result<String> {
+    let addr = resolve(host, expected).await?;
+    let trust = ctx.trust.clone();
+    let check = |info: &pvnc_pair::HostInfo| check_host(&trust, expected, info);
+    let info =
+        pvnc_pair::login(addr, &ctx.identity, &ctx.name, user, password, keep, check).await?;
+    let mut t = TrustedDevice::new(&info.name, &info.key);
+    t.last_addr = Some(addr.to_string());
+    t.login_each_time = !keep;
+    t.user = Some(user.to_owned());
+    ctx.trust.add(t)?;
     println!(
-        "\nAm Rechner „{host}“ erscheint jetzt eine Anfrage. Dort muss der Code {code} stehen.\n\
-         Bitte dort erlauben. Steht dort derselbe Code? [J/n]"
+        "Angemeldet bei „{}“ ({}).",
+        info.name,
+        fingerprint(&info.key)
     );
-    tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
-        !matches!(line.trim().to_lowercase().as_str(), "n" | "nein" | "no")
+    Ok(info.name)
+}
+
+/// Refuse to send the password to a host whose key is not the one we know it by.
+fn check_host(
+    trust: &TrustStore,
+    expected: Option<PeerKey>,
+    info: &pvnc_pair::HostInfo,
+) -> Result<()> {
+    let known = expected.or_else(|| trust.find_by_name(&info.name).and_then(|d| d.key()));
+    match known {
+        Some(k) if k != info.key => anyhow::bail!(
+            "Der Schlüssel von „{}“ hat sich geändert (jetzt {}). Das Passwort wurde nicht \
+             gesendet. Wurde der Rechner neu eingerichtet, das Gerät entfernen und neu anmelden.",
+            info.name,
+            fingerprint(&info.key)
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Make sure we may connect to `host`: log in on the terminal unless we stay logged in.
+/// Returns the name to connect to.
+pub fn ensure_login_in_terminal(
+    rt: &tokio::runtime::Runtime,
+    ctx: &Ctx,
+    host: &str,
+    expected: Option<PeerKey>,
+) -> Result<String> {
+    let known = known_device(ctx, host).or_else(|| expected.and_then(|k| ctx.trust.get(&k)));
+    if let Some(d) = &known
+        && !d.login_each_time
+    {
+        return Ok(d.name.clone());
+    }
+    let label = known.as_ref().map_or(host, |d| d.name.as_str());
+    println!("\nAnmeldung bei „{label}“ mit Benutzername und Passwort des Host-Rechners.");
+    let user = ask_line("Benutzername: ")?;
+    let password = ask_password()?;
+    let keep = matches!(
+        ask_line("Angemeldet bleiben? [j/N] ")?
+            .to_lowercase()
+            .as_str(),
+        "j" | "ja" | "y" | "yes"
+    );
+    let addr = known
+        .as_ref()
+        .and_then(|d| d.last_addr.clone())
+        .unwrap_or_else(|| host.to_owned());
+    let expected = expected.or_else(|| known.and_then(|d| d.key()));
+    rt.block_on(login_to(ctx, &addr, expected, &user, &password, keep))
+}
+
+/// A remembered device by name or address.
+pub fn known_device(ctx: &Ctx, host: &str) -> Option<TrustedDevice> {
+    ctx.trust.find_by_name(host).or_else(|| {
+        ctx.trust.list().into_iter().find(|d| {
+            d.last_addr.as_deref().is_some_and(|a| {
+                a == host
+                    || a.parse::<SocketAddr>()
+                        .is_ok_and(|a| a.ip().to_string() == host)
+            })
+        })
     })
-    .await
-    .unwrap_or(false)
 }
 
-/// Pair by confirmation: `on_code` shows the number and resolves to true once the
-/// person confirmed it matches the host's. Returns the host's name.
-pub async fn pair_confirm<F, Fut>(ctx: &Ctx, host: &str, on_code: F) -> Result<String>
-where
-    F: FnOnce(pvnc_pair::ConfirmCode, String) -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let addr = resolve(host, None).await?;
-    let dev = pvnc_pair::pair_by_confirmation(addr, &ctx.identity.public_key(), &ctx.name, on_code)
-        .await?;
-    let mut t = TrustedDevice::new(&dev.name, &dev.key);
-    t.last_addr = Some(addr.to_string());
-    ctx.trust.add(t)?;
-    println!("Gekoppelt mit „{}“ ({}).", dev.name, fingerprint(&dev.key));
-    Ok(dev.name)
+pub fn ask_line(prompt: &str) -> Result<String> {
+    use std::io::{BufRead, Write};
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
 }
 
-pub async fn pair(ctx: &Ctx, host: &str, code: &str) -> Result<String> {
-    let code = PairingCode::parse(code)?;
-    let addr = resolve(host, None).await?;
-    let dev = pvnc_pair::pair_with_host(addr, &code, &ctx.identity.public_key(), &ctx.name).await?;
-    let mut t = TrustedDevice::new(&dev.name, &dev.key);
-    t.last_addr = Some(addr.to_string());
-    ctx.trust.add(t)?;
-    println!(
-        "Gekoppelt mit „{}“ ({}). Verbinden mit: pvnc view \"{}\"",
-        dev.name,
-        fingerprint(&dev.key),
-        dev.name
-    );
-    Ok(dev.name)
+pub fn ask_password() -> Result<String> {
+    rpassword::prompt_password("Passwort: ").context("Passwort lesen")
 }

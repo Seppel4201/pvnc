@@ -45,27 +45,20 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
 #[derive(Clone)]
 struct Entry {
     name: String,
-    /// Address to connect or pair with.
+    /// Address to connect or log in to.
     addr: Option<String>,
     key: Option<PeerKey>,
-    paired: bool,
+    /// We logged in to this host before.
+    known: bool,
+    /// "Stay logged in" was ticked: connect without asking.
+    stays: bool,
     online: bool,
-}
-
-/// A pairing request shown by the host child process.
-#[derive(Clone)]
-struct HostRequest {
-    name: String,
-    code: String,
-    fingerprint: String,
-    addr: String,
 }
 
 /// Output of a child process, collected by a reader thread.
 #[derive(Default)]
 struct Output {
     lines: Vec<String>,
-    request: Option<HostRequest>,
 }
 
 struct Proc {
@@ -78,8 +71,7 @@ impl Proc {
     fn spawn(exe: &PathBuf, args: &[String], label: String, ctx: &egui::Context) -> Result<Self> {
         let mut cmd = Command::new(exe);
         cmd.args(args)
-            // The host reads answers to pairing requests from stdin.
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Plain text in the log, no ANSI colors.
@@ -105,19 +97,6 @@ impl Proc {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn request(&self) -> Option<HostRequest> {
-        self.out.lock().unwrap().request.clone()
-    }
-
-    fn answer(&mut self, yes: bool) {
-        use std::io::Write;
-        self.out.lock().unwrap().request = None;
-        if let Some(stdin) = self.child.stdin.as_mut() {
-            let _ = writeln!(stdin, "{}", if yes { "j" } else { "n" });
-            let _ = stdin.flush();
-        }
-    }
-
     fn last_lines(&self, n: usize) -> Vec<String> {
         let out = self.out.lock().unwrap();
         out.lines[out.lines.len().saturating_sub(n)..].to_vec()
@@ -132,26 +111,6 @@ fn collect(stream: impl Read + Send + 'static, out: Arc<Mutex<Output>>, ctx: egu
                 continue;
             }
             let mut o = out.lock().unwrap();
-            if let Some(rest) = line.strip_prefix(crate::host::REQUEST_TAG) {
-                let f: Vec<&str> = rest.trim_start_matches('\t').split('\t').collect();
-                if let [name, code, fingerprint, addr] = f[..] {
-                    o.request = Some(HostRequest {
-                        name: name.into(),
-                        code: code.into(),
-                        fingerprint: fingerprint.into(),
-                        addr: addr.into(),
-                    });
-                }
-                drop(o);
-                ctx.request_repaint();
-                continue;
-            }
-            if line.starts_with(crate::host::REQUEST_DONE_TAG) {
-                o.request = None;
-                drop(o);
-                ctx.request_repaint();
-                continue;
-            }
             o.lines.push(line);
             if o.lines.len() > 200 {
                 o.lines.remove(0);
@@ -171,16 +130,19 @@ fn strip_log_prefix(line: &str) -> String {
     line.to_owned()
 }
 
-/// Viewer side of pairing by confirmation.
-struct PairPrompt {
+/// Login dialog for a host (account of the host computer).
+struct LoginPrompt {
     label: String,
-    /// Number and host name, once the exchange got that far.
-    code: Option<(String, String)>,
-    /// The person's answer to "same number on the other computer?".
-    answer: Option<tokio::sync::oneshot::Sender<bool>>,
-    confirmed: bool,
-    codes: Receiver<(String, String)>,
-    result: Receiver<Result<String>>,
+    addr: String,
+    /// Key the host is known by; the password goes to no other.
+    key: Option<PeerKey>,
+    /// Show the fingerprint: first login to this host.
+    first_time: bool,
+    user: String,
+    password: String,
+    keep: bool,
+    focus: bool,
+    busy: Option<Receiver<Result<String>>>,
     error: Option<String>,
 }
 
@@ -197,7 +159,9 @@ struct App {
     ip: String,
     net_input: String,
     net_error: Option<String>,
-    pair: Option<PairPrompt>,
+    login: Option<LoginPrompt>,
+    /// Account name of this computer, shown as a hint while sharing.
+    host_user: Option<String>,
     host: Option<Proc>,
     viewers: Vec<Proc>,
     /// Last error of an ended viewer.
@@ -219,7 +183,8 @@ impl App {
             ip: String::new(),
             net_input: String::new(),
             net_error: None,
-            pair: None,
+            login: None,
+            host_user: pvnc_auth::current_user(),
             host: None,
             viewers: Vec::new(),
             message: None,
@@ -259,7 +224,7 @@ impl App {
         self.scan = Some(rx);
     }
 
-    /// Found hosts plus paired devices that did not answer.
+    /// Found hosts plus known hosts that did not answer.
     fn entries(&self) -> Vec<Entry> {
         let mut list: Vec<Entry> = Vec::new();
         for h in self.found.iter().filter(|h| h.key != self.me) {
@@ -270,17 +235,19 @@ impl App {
                     .map_or_else(|| h.name.clone(), |d| d.name.clone()),
                 addr: h.addrs.first().map(|a| a.to_string()),
                 key: Some(h.key),
-                paired: known.is_some(),
+                known: known.is_some(),
+                stays: known.as_ref().is_some_and(|d| !d.login_each_time),
                 online: true,
             });
         }
         for d in self.ctx.trust.list() {
-            if !list.iter().any(|e| e.paired && e.name == d.name) {
+            if !list.iter().any(|e| e.known && e.name == d.name) {
                 list.push(Entry {
                     name: d.name.clone(),
                     addr: d.last_addr.clone(),
-                    key: None,
-                    paired: true,
+                    key: d.key(),
+                    known: true,
+                    stays: !d.login_each_time,
                     online: false,
                 });
             }
@@ -290,10 +257,10 @@ impl App {
     }
 
     fn connect(&mut self, e: &Entry, ui_ctx: &egui::Context) {
-        if e.paired {
+        if e.known && e.stays {
             self.open_viewer(&e.name, ui_ctx);
         } else if let Some(addr) = &e.addr {
-            self.ask_pairing(addr.clone(), e.name.clone());
+            self.ask_login(addr.clone(), e.name.clone(), e.key, !e.known);
         }
     }
 
@@ -302,50 +269,57 @@ impl App {
         if ip.is_empty() {
             return;
         }
-        // Already paired with the device at this address?
-        let host = ip.split(':').next().unwrap_or(&ip).to_owned();
-        let known = self.ctx.trust.list().into_iter().find(|d| {
-            d.last_addr
-                .as_deref()
-                .is_some_and(|a| a.split(':').next() == Some(host.as_str()))
-        });
-        match known {
-            Some(d) => self.open_viewer(&d.name, ui_ctx),
-            None => self.ask_pairing(ip.clone(), ip),
+        // Logged in to the device at this address before?
+        match crate::known_device(&self.ctx, &ip) {
+            Some(d) if !d.login_each_time => self.open_viewer(&d.name, ui_ctx),
+            Some(d) => {
+                let addr = d.last_addr.clone().unwrap_or(ip);
+                self.ask_login(addr, d.name.clone(), d.key(), false);
+            }
+            None => self.ask_login(ip.clone(), ip, None, true),
         }
     }
 
-    fn ask_pairing(&mut self, addr: String, label: String) {
-        let (code_tx, codes) = std::sync::mpsc::channel();
-        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel::<bool>();
-        let (result_tx, result) = std::sync::mpsc::channel();
-        let ctx = self.ctx.clone();
-        let repaint = self.repaint.clone();
-        self.rt.spawn(async move {
-            let r2 = repaint.clone();
-            let res = crate::pair_confirm(&ctx, &addr, move |code, host| async move {
-                let _ = code_tx.send((code.to_string(), host));
-                r2.request_repaint();
-                answer_rx.await.unwrap_or(false)
-            })
-            .await;
-            let _ = result_tx.send(res);
-            repaint.request_repaint();
-        });
-        self.pair = Some(PairPrompt {
+    fn ask_login(&mut self, addr: String, label: String, key: Option<PeerKey>, first_time: bool) {
+        let user = key
+            .and_then(|k| self.ctx.trust.get(&k))
+            .and_then(|d| d.user)
+            .unwrap_or_default();
+        self.login = Some(LoginPrompt {
             label,
-            code: None,
-            answer: Some(answer_tx),
-            confirmed: false,
-            codes,
-            result,
+            addr,
+            key,
+            first_time,
+            user,
+            password: String::new(),
+            keep: false,
+            focus: true,
+            busy: None,
             error: None,
         });
     }
 
+    fn submit_login(&mut self) {
+        let Some(p) = &mut self.login else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        let repaint = self.repaint.clone();
+        let (addr, key, user, keep) = (p.addr.clone(), p.key, p.user.trim().to_owned(), p.keep);
+        let mut password = std::mem::take(&mut p.password);
+        self.rt.spawn(async move {
+            let res = crate::login_to(&ctx, &addr, key, &user, &password, keep).await;
+            // SAFETY: zero bytes are valid UTF-8.
+            unsafe { password.as_bytes_mut().fill(0) };
+            let _ = tx.send(res);
+            repaint.request_repaint();
+        });
+        p.busy = Some(rx);
+        p.error = None;
+    }
+
     fn open_viewer(&mut self, name: &str, ui_ctx: &egui::Context) {
         let mut args = self.base_args();
-        args.extend(["view".into(), name.to_owned()]);
+        args.extend(["view".into(), name.to_owned(), "--logged-in".into()]);
         match Proc::spawn(&self.exe, &args, name.to_owned(), ui_ctx) {
             Ok(p) => {
                 self.message = None;
@@ -407,19 +381,23 @@ impl App {
             self.message = Some(format!("Freigabe beendet: {last}"));
             self.host = None;
         }
-        let mut paired = None;
-        if let Some(p) = &mut self.pair {
-            if let Ok(c) = p.codes.try_recv() {
-                p.code = Some(c);
-            }
-            match p.result.try_recv() {
-                Ok(Ok(name)) => paired = Some(name),
-                Ok(Err(e)) => p.error = Some(format!("{e:#}")),
-                Err(_) => {}
+        let mut logged_in = None;
+        if let Some(p) = &mut self.login
+            && let Some(rx) = &p.busy
+        {
+            match rx.try_recv() {
+                Ok(Ok(name)) => logged_in = Some(name),
+                Ok(Err(e)) => {
+                    p.error = Some(format!("{e:#}"));
+                    p.busy = None;
+                    p.focus = true;
+                }
+                Err(TryRecvError::Disconnected) => p.busy = None,
+                Err(TryRecvError::Empty) => {}
             }
         }
-        if let Some(name) = paired {
-            self.pair = None;
+        if let Some(name) = logged_in {
+            self.login = None;
             self.open_viewer(&name, ui_ctx);
         }
         // Child output and scans arrive from other threads; poll the processes now and then.
@@ -428,116 +406,93 @@ impl App {
         }
     }
 
-    fn pair_dialog(&mut self, ui_ctx: &egui::Context) {
-        let Some(p) = &mut self.pair else { return };
+    fn login_dialog(&mut self, ui_ctx: &egui::Context) {
+        let Some(p) = &mut self.login else { return };
         let mut close = false;
-        egui::Modal::new(egui::Id::unique("pvnc-pair")).show(ui_ctx, |ui| {
+        let mut submit = false;
+        egui::Modal::new(egui::Id::unique("pvnc-login")).show(ui_ctx, |ui| {
             ui.set_width(360.0);
             ui.label(
-                egui::RichText::new(format!("Mit „{}“ koppeln", p.label))
+                egui::RichText::new(format!("Anmelden bei „{}“", p.label))
                     .size(18.0)
                     .strong(),
             );
+            ui.add_space(4.0);
+            ui.label("Benutzername und Passwort des anderen Rechners.");
+            if p.first_time
+                && let Some(k) = p.key
+            {
+                ui.label(egui::RichText::new(format!("Gerät {}", fingerprint(&k))).weak());
+            }
             ui.add_space(8.0);
-            if let Some(e) = &p.error {
-                ui.colored_label(ui.visuals().error_fg_color, e);
-                ui.add_space(8.0);
-                if ui.button("Schließen").clicked() {
-                    close = true;
-                }
-                return;
-            }
-            match &p.code {
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Frage den anderen Rechner an …");
-                    });
-                }
-                Some((code, host)) => {
-                    ui.label(format!(
-                        "Auf „{host}“ erscheint jetzt eine Anfrage. Dort muss dieser Code stehen:"
-                    ));
-                    ui.add_space(6.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new(code).size(34.0).strong().monospace());
-                    });
-                    ui.add_space(6.0);
-                    if p.confirmed {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Warte auf „Erlauben“ am anderen Rechner …");
-                        });
-                    } else {
-                        ui.horizontal(|ui| {
-                            if ui.button("Code stimmt überein").clicked() {
-                                if let Some(tx) = p.answer.take() {
-                                    let _ = tx.send(true);
-                                }
-                                p.confirmed = true;
-                            }
-                            if ui.button("Abweichend, abbrechen").clicked() {
-                                close = true;
-                            }
-                        });
+            let busy = p.busy.is_some();
+            egui::Grid::new("pvnc-login-grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Benutzername");
+                    let u = ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut p.user).desired_width(220.0),
+                    );
+                    ui.end_row();
+                    ui.label("Passwort");
+                    let pw = ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut p.password)
+                            .password(true)
+                            .desired_width(220.0),
+                    );
+                    ui.end_row();
+                    if p.focus {
+                        if p.user.is_empty() {
+                            u.request_focus();
+                        } else {
+                            pw.request_focus();
+                        }
+                        p.focus = false;
                     }
-                }
+                    if pw.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                });
+            ui.add_enabled(
+                !busy,
+                egui::Checkbox::new(&mut p.keep, "Angemeldet bleiben"),
+            );
+            if let Some(e) = &p.error {
+                ui.add_space(6.0);
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
-            if p.code.is_none() || p.confirmed {
-                ui.add_space(8.0);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let ready = !busy && !p.user.trim().is_empty() && !p.password.is_empty();
+                if ui
+                    .add_enabled(ready, egui::Button::new("Anmelden"))
+                    .clicked()
+                {
+                    submit = true;
+                }
                 if ui.button("Abbrechen").clicked() {
                     close = true;
                 }
-            }
+                if busy {
+                    ui.spinner();
+                }
+            });
         });
+        let ready = p.busy.is_none() && !p.user.trim().is_empty() && !p.password.is_empty();
         if close {
-            if let Some(tx) = p.answer.take() {
-                let _ = tx.send(false);
-            }
-            self.pair = None;
+            // A running login finishes in the background; its result is ignored.
+            self.login = None;
+        } else if submit && ready {
+            self.submit_login();
         }
     }
 
-    /// The person at this computer decides about a pairing request.
-    fn host_request_dialog(&mut self, ui_ctx: &egui::Context) {
-        let Some(h) = &mut self.host else { return };
-        let Some(req) = h.request() else { return };
-        let mut answer = None;
-        egui::Modal::new(egui::Id::unique("pvnc-request")).show(ui_ctx, |ui| {
-            ui.set_width(380.0);
-            ui.label(
-                egui::RichText::new("Verbindungsanfrage")
-                    .size(18.0)
-                    .strong(),
-            );
-            ui.add_space(6.0);
-            ui.label(format!(
-                "„{}“ ({}) möchte diesen Rechner sehen und steuern.",
-                req.name, req.addr
-            ));
-            ui.label(egui::RichText::new(format!("Gerät {}", req.fingerprint)).weak());
-            ui.add_space(6.0);
-            ui.label("Erlaube nur, wenn auf dem anderen Gerät derselbe Code steht:");
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(&req.code)
-                        .size(34.0)
-                        .strong()
-                        .monospace(),
-                );
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Erlauben").clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("Ablehnen").clicked() {
-                    answer = Some(false);
-                }
-            });
-        });
-        if let Some(yes) = answer {
-            h.answer(yes);
+    fn forget(&mut self, e: &Entry) {
+        if let Some(k) = e.key {
+            let _ = self.ctx.trust.remove(&k);
         }
     }
 }
@@ -559,8 +514,7 @@ impl eframe::App for App {
         egui::CentralPanel::default_margins().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.content(ui, &ui_ctx));
         });
-        self.pair_dialog(&ui_ctx);
-        self.host_request_dialog(&ui_ctx);
+        self.login_dialog(&ui_ctx);
     }
 }
 
@@ -614,10 +568,12 @@ impl App {
                 ui.painter().circle_filled(rect.center(), 5.0, color);
                 ui.vertical(|ui| {
                     ui.strong(&e.name);
-                    let state = match (e.paired, e.online) {
-                        (true, true) => "gekoppelt",
-                        (true, false) => "gekoppelt, nicht gefunden",
-                        (false, _) => "neu",
+                    let state = match (e.known, e.stays, e.online) {
+                        (false, ..) => "neu",
+                        (true, true, true) => "angemeldet",
+                        (true, false, true) => "Passwort bei jeder Verbindung",
+                        (true, true, false) => "angemeldet, nicht gefunden",
+                        (true, false, false) => "nicht gefunden",
                     };
                     let addr = e.addr.as_deref().unwrap_or("");
                     ui.label(egui::RichText::new(format!("{addr}  ·  {state}")).weak());
@@ -625,10 +581,18 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = "Verbinden";
                     if ui
-                        .add_enabled(e.addr.is_some() || e.paired, egui::Button::new(label))
+                        .add_enabled(e.addr.is_some() || e.stays, egui::Button::new(label))
                         .clicked()
                     {
                         self.connect(e, ui_ctx);
+                    }
+                    if e.known
+                        && ui
+                            .small_button("Vergessen")
+                            .on_hover_text("Anmeldung auf diesem Gerät löschen")
+                            .clicked()
+                    {
+                        self.forget(e);
                     }
                     if let Some(k) = e.key {
                         ui.label(egui::RichText::new(fingerprint(&k)).weak().small());
@@ -719,7 +683,11 @@ impl App {
                 self.toggle_host(ui_ctx);
             }
             if sharing {
-                ui.label("Neue Geräte fragen hier an, du bestätigst.");
+                let hint = match &self.host_user {
+                    Some(u) => format!("Anmeldung mit dem Konto dieses Rechners („{u}“)."),
+                    None => "Anmeldung mit dem Konto dieses Rechners.".to_owned(),
+                };
+                ui.label(hint);
             }
         });
         if let Some(h) = &self.host {
