@@ -9,6 +9,9 @@ pub mod keymap;
 #[cfg(target_os = "macos")]
 pub mod mac;
 
+#[cfg(windows)]
+pub mod windows;
+
 use bytes::Bytes;
 
 /// One encoded access unit in Annex-B format (start codes), ready for any decoder.
@@ -19,6 +22,32 @@ pub struct EncodedFrame {
     pub keyframe: bool,
     /// Capture time, microseconds since the stream started.
     pub pts_us: u64,
+}
+
+/// A decoded picture in NV12 layout (Y plane, then interleaved UV plane at half
+/// resolution), as produced by hardware decoders.
+#[derive(Debug, Clone)]
+pub struct Nv12Frame {
+    /// Visible size.
+    pub width: u32,
+    pub height: u32,
+    /// Bytes per row of both planes.
+    pub pitch: u32,
+    /// Allocated rows of the Y plane (>= height, decoders pad to 16).
+    pub coded_height: u32,
+    pub data: Vec<u8>,
+}
+
+impl Nv12Frame {
+    pub fn y_plane(&self) -> &[u8] {
+        &self.data[..(self.pitch * self.coded_height) as usize]
+    }
+
+    pub fn uv_plane(&self) -> &[u8] {
+        let start = (self.pitch * self.coded_height) as usize;
+        let len = (self.pitch * self.height.div_ceil(2)) as usize;
+        &self.data[start..(start + len).min(self.data.len())]
+    }
 }
 
 #[derive(Debug, Clone)]

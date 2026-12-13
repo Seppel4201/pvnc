@@ -4,9 +4,12 @@
 //! and are handed to the platform presenter on a dedicated thread, so a busy UI never
 //! delays a frame. Input events go back to the session through [`ViewerEvent`]s.
 
+#[cfg(not(target_os = "macos"))]
+mod gpu;
 mod keys;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -74,7 +77,8 @@ struct App {
 }
 
 struct State {
-    window: Window,
+    window: Arc<Window>,
+    redraw: Arc<AtomicBool>,
     video: (u32, u32),
     events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
     stats: Arc<Mutex<Stats>>,
@@ -134,7 +138,7 @@ impl ApplicationHandler for App {
             .with_title(&opts.title)
             .with_inner_size(LogicalSize::new(w, h));
         let window = match el.create_window(attrs) {
-            Ok(w) => w,
+            Ok(w) => Arc::new(w),
             Err(e) => {
                 tracing::error!("Fenster konnte nicht geöffnet werden: {e}");
                 el.exit();
@@ -142,13 +146,17 @@ impl ApplicationHandler for App {
             }
         };
         let events: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::from(opts.events);
-        if let Err(e) = start_presenter(&window, opts.frames, events.clone()) {
+        let redraw = Arc::new(AtomicBool::new(false));
+        let video = (opts.video_width, opts.video_height);
+        if let Err(e) = start_presenter(&window, video, opts.frames, events.clone(), redraw.clone())
+        {
             tracing::error!("Videoausgabe nicht verfügbar: {e:#}");
             el.exit();
             return;
         }
         self.state = Some(State {
             window,
+            redraw,
             video: (opts.video_width, opts.video_height),
             events,
             stats: opts.stats,
@@ -165,6 +173,7 @@ impl ApplicationHandler for App {
                 el.exit();
             }
             WindowEvent::Focused(false) => st.send(InputEvent::ReleaseAll),
+            WindowEvent::Resized(_) => st.redraw.store(true, Ordering::Release),
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = st.normalize(position);
                 st.send(InputEvent::MouseMove { x, y });
@@ -228,9 +237,11 @@ impl ApplicationHandler for App {
 
 #[cfg(target_os = "macos")]
 fn start_presenter(
-    window: &Window,
+    window: &Arc<Window>,
+    _video: (u32, u32),
     frames: Receiver<Bytes>,
     events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+    _redraw: Arc<AtomicBool>,
 ) -> Result<()> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle()?;
@@ -255,11 +266,75 @@ fn start_presenter(
     Ok(())
 }
 
+#[cfg(windows)]
+use pvnc_media::windows::H264Decoder as Decoder;
+
+/// Placeholder until a decoder exists for this platform.
+#[cfg(not(any(windows, target_os = "macos")))]
+struct Decoder;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+impl Decoder {
+    fn new(_: u32, _: u32) -> Result<Self> {
+        anyhow::bail!("Videodekodierung ist auf diesem Betriebssystem noch nicht umgesetzt")
+    }
+
+    fn decode(&mut self, _: &[u8]) -> Result<Vec<pvnc_media::Nv12Frame>> {
+        Ok(Vec::new())
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn start_presenter(
-    _window: &Window,
-    _frames: Receiver<Bytes>,
-    _events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+    window: &Arc<Window>,
+    video: (u32, u32),
+    frames: Receiver<Bytes>,
+    events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+    redraw: Arc<AtomicBool>,
 ) -> Result<()> {
-    anyhow::bail!("Die Videoausgabe ist auf diesem Betriebssystem noch nicht umgesetzt")
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut decoder = Decoder::new(video.0, video.1)?;
+    let window = window.clone();
+    std::thread::Builder::new()
+        .name("pvnc-present".into())
+        .spawn(move || {
+            let mut renderer = match gpu::Renderer::new(window) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::error!("Grafikausgabe nicht verfügbar: {e:#}");
+                    return;
+                }
+            };
+            let mut ok = true;
+            loop {
+                match frames.recv_timeout(Duration::from_millis(30)) {
+                    Ok(data) => match decoder.decode(&data) {
+                        Ok(decoded) => {
+                            if let Some(f) = decoded.last() {
+                                renderer.upload(f);
+                                renderer.render();
+                            }
+                            ok = true;
+                        }
+                        Err(e) => {
+                            tracing::warn!("Dekodierfehler: {e:#}");
+                            if ok {
+                                events(ViewerEvent::RequestKeyframe);
+                            }
+                            ok = false;
+                            if let Ok(d) = Decoder::new(video.0, video.1) {
+                                decoder = d;
+                            }
+                        }
+                    },
+                    Err(RecvTimeoutError::Timeout) => {
+                        if redraw.swap(false, Ordering::AcqRel) {
+                            renderer.render();
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })?;
+    Ok(())
 }
