@@ -2,6 +2,7 @@
 
 mod gui;
 mod host;
+mod install;
 mod interactive;
 mod session;
 mod settings;
@@ -132,6 +133,7 @@ fn main() -> Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    pvnc_update::cleanup();
     if cli.cmd.is_none() {
         // Double-click: the start window. Without a display (SSH, server) the menu in
         // the terminal takes over.

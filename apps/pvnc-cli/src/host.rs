@@ -56,12 +56,22 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     // Temporary logins not yet used for a session, with the time they were granted.
     let mut unused: Vec<(PeerKey, Instant)> = Vec::new();
 
+    let auto_update = !crate::settings::Settings::load(&ctx.dir).no_auto_update;
+    // Versions this host tried to install; tried once per run.
+    let mut update_tried: Vec<String> = Vec::new();
+    let (updated_tx, mut updated_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
     let mut session: Option<Session> = None;
     let mut last_failure: Option<(PeerKey, Instant, String)> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         let ev = tokio::select! {
             ev = events.recv() => match ev { Some(e) => e, None => return Ok(()) },
+            Some(version) = updated_rx.recv() => {
+                println!("Update auf Version {version} installiert, starte neu …");
+                end_session(&ctx, &endpoint, &mut session);
+                restart_after_update();
+            }
             Some(k) = temp_rx.recv() => {
                 unused.retain(|(p, _)| *p != k);
                 unused.push((k, Instant::now()));
@@ -182,6 +192,37 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                             end_session(&ctx, &endpoint, &mut session);
                         }
                     }
+                    Datagram::Control(Control::Version { version }) => {
+                        if !session.as_ref().is_some_and(|s| s.peer == peer)
+                            || !auto_update
+                            || !pvnc_update::is_newer(&version, pvnc_update::current_version())
+                            || update_tried.contains(&version)
+                        {
+                            continue;
+                        }
+                        update_tried.push(version.clone());
+                        println!(
+                            "Der Viewer hat Version {version} (hier {}), aktualisiere …",
+                            pvnc_update::current_version()
+                        );
+                        let notice = Control::Updating {
+                            version: version.clone(),
+                        };
+                        endpoint
+                            .send(&peer, &Datagram::Control(notice).encode())
+                            .await?;
+                        let tx = updated_tx.clone();
+                        tokio::task::spawn_blocking(move || {
+                            match pvnc_update::download(&version)
+                                .and_then(|f| pvnc_update::install(&f))
+                            {
+                                Ok(_) => {
+                                    let _ = tx.send(version);
+                                }
+                                Err(e) => eprintln!("Update auf {version} fehlgeschlagen: {e:#}"),
+                            }
+                        });
+                    }
                     Datagram::Input(ev) => {
                         if let Some(s) = session.as_mut().filter(|s| s.peer == peer) {
                             s.inject(&ev);
@@ -267,6 +308,25 @@ async fn start_logins(
     });
     Ok(())
 }
+
+/// Start the freshly installed program with the same arguments. Under the start
+/// window, its parent does that (and updates itself too).
+fn restart_after_update() -> ! {
+    if std::env::var_os(GUI_CHILD_ENV).is_some() {
+        std::process::exit(pvnc_update::EXIT_UPDATED);
+    }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match std::env::current_exe().map(|exe| std::process::Command::new(exe).args(&args).spawn()) {
+        Ok(Ok(_)) => std::process::exit(0),
+        Ok(Err(e)) | Err(e) => {
+            eprintln!("Neustart fehlgeschlagen, bitte pvnc neu starten: {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// Set by the start window for its host process.
+pub const GUI_CHILD_ENV: &str = "PVNC_GUI_CHILD";
 
 /// Forget a viewer that logged in without "stay logged in".
 fn forget_if_temporary(ctx: &Ctx, endpoint: &Endpoint, peer: &PeerKey) {

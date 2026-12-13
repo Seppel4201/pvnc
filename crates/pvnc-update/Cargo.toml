@@ -1,0 +1,17 @@
+[package]
+name = "pvnc-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Signed self-update from the official GitHub releases"
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+semver = "1"
+ring = "0.17"
+# rustls with ring (already used for WireGuard) and the system's certificate store.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

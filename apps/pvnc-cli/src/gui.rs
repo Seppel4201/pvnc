@@ -36,10 +36,28 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
             let mut app = app;
             app.repaint = cc.egui_ctx.clone();
             app.start_scan(&cc.egui_ctx);
+            if std::env::var_os(RESUME_HOST_ENV).is_some() {
+                app.toggle_host(&cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("Fenster konnte nicht geöffnet werden: {e}"))
+}
+
+/// Set when the window restarts after an update: start sharing right away.
+const RESUME_HOST_ENV: &str = "PVNC_RESUME_HOST";
+
+/// Start the (updated) program again with the same arguments and end this one.
+fn restart_window() -> ! {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe)
+            .args(&args)
+            .env(RESUME_HOST_ENV, "1")
+            .spawn();
+    }
+    std::process::exit(0)
 }
 
 #[derive(Clone)]
@@ -75,7 +93,9 @@ impl Proc {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Plain text in the log, no ANSI colors.
-            .env("NO_COLOR", "1");
+            .env("NO_COLOR", "1")
+            // An updated host leaves the restart to us.
+            .env(crate::host::GUI_CHILD_ENV, "1");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -160,6 +180,9 @@ struct App {
     net_input: String,
     net_error: Option<String>,
     login: Option<LoginPrompt>,
+    install_os: crate::install::TargetOs,
+    install_share: bool,
+    copied: bool,
     /// Account name of this computer, shown as a hint while sharing.
     host_user: Option<String>,
     host: Option<Proc>,
@@ -184,6 +207,9 @@ impl App {
             net_input: String::new(),
             net_error: None,
             login: None,
+            install_os: crate::install::TargetOs::Windows,
+            install_share: true,
+            copied: false,
             host_user: pvnc_auth::current_user(),
             host: None,
             viewers: Vec::new(),
@@ -377,6 +403,12 @@ impl App {
         if let Some(h) = &mut self.host
             && !h.running()
         {
+            let updated = h.child.try_wait().ok().flatten().and_then(|s| s.code())
+                == Some(pvnc_update::EXIT_UPDATED);
+            if updated {
+                // The program file is new: restart the whole window and share again.
+                restart_window();
+            }
             let last = h.last_lines(1).join(" ");
             self.message = Some(format!("Freigabe beendet: {last}"));
             self.host = None;
@@ -488,6 +520,57 @@ impl App {
         } else if submit && ready {
             self.submit_login();
         }
+    }
+
+    fn install_section(&mut self, ui: &mut egui::Ui) {
+        use crate::install::{TargetOs, command};
+        let before = (self.install_os, self.install_share);
+        ui.horizontal(|ui| {
+            ui.label("System:");
+            egui::ComboBox::from_id_salt("pvnc-install-os")
+                .selected_text(self.install_os.label())
+                .show_ui(ui, |ui| {
+                    for os in TargetOs::ALL {
+                        ui.selectable_value(&mut self.install_os, os, os.label());
+                    }
+                });
+        });
+        ui.checkbox(
+            &mut self.install_share,
+            "Dort automatisch freigeben (nach jeder Anmeldung am Rechner)",
+        );
+        if before != (self.install_os, self.install_share) {
+            self.copied = false;
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "Diesen Befehl auf dem anderen Rechner in {} einfügen und Enter drücken:",
+                self.install_os.shell()
+            ))
+            .weak(),
+        );
+        let mut cmd = command(self.install_os, self.install_share);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut cmd)
+                    .code_editor()
+                    .desired_rows(2)
+                    .desired_width(ui.available_width() - 90.0),
+            );
+            let label = if self.copied { "Kopiert" } else { "Kopieren" };
+            if ui.button(label).clicked() {
+                ui.ctx().copy_text(cmd.clone());
+                self.copied = true;
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "Der Befehl lädt die neueste Version von GitHub, legt eine Verknüpfung an und \
+                 startet PVNC. Ein freigegebener Rechner aktualisiert sich später von selbst \
+                 auf deine Version.",
+            )
+            .weak(),
+        );
     }
 
     fn forget(&mut self, e: &Entry) {
@@ -699,6 +782,12 @@ impl App {
                 }
             });
         }
+        ui.add_space(12.0);
+
+        // Install on another computer
+        egui::CollapsingHeader::new("PVNC auf einem anderen Rechner installieren")
+            .default_open(false)
+            .show(ui, |ui| self.install_section(ui));
         ui.add_space(12.0);
 
         // Keyboard

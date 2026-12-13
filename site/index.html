@@ -79,6 +79,12 @@
   .dl .card { display: flex; flex-direction: column; gap: 10px; }
   .dl .btn { justify-content: center; margin-top: auto; }
   .dl small { color: var(--muted); }
+  .cmd { position: relative; }
+  .cmd pre { padding-right: 76px; white-space: pre-wrap; word-break: break-all; }
+  .copy { position: absolute; top: 8px; right: 8px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  .copy:hover { border-color: var(--accent); }
+  .manual { font-size: 13px; color: var(--muted); margin-top: auto; }
+  .share-title { margin: 36px 0 0; }
 
   details { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; margin-bottom: 12px; }
   summary { cursor: pointer; font-weight: 600; }
@@ -105,7 +111,7 @@
       <a href="#features"><span>Features</span></a>
       <a href="#how"><span>How it works</span></a>
       <a href="#security"><span>Security</span></a>
-      <a href="#download">Download</a>
+      <a href="#download">Install</a>
       <a href="https://github.com/Seppel4201/pvnc">GitHub</a>
     </nav>
   </div>
@@ -119,7 +125,7 @@
       <h1>Remote desktop that feels <span>like local</span>.</h1>
       <p class="lead">PVNC streams your screen as low-latency video, encrypted with built-in WireGuard. One program, no port forwarding, no account, no subscription.</p>
       <div class="cta">
-        <a class="btn primary" href="#download"><span>Download</span></a>
+        <a class="btn primary" href="#download"><span>Install</span></a>
         <a class="btn" href="https://github.com/Seppel4201/pvnc">
           <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.34.66.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
           <span>Source code</span>
@@ -257,26 +263,33 @@
 
 <section id="download" class="alt">
   <div class="wrap">
-    <h2>Download</h2>
-    <p class="sub">Unzip and run. No installation needed.</p>
+    <h2>Install in one line</h2>
+    <p class="sub">Paste it, press Enter. It downloads the latest version, adds PVNC to your apps and starts it. Run it again at any time to update.</p>
     <div class="dl">
       <div class="card">
         <h3>Windows</h3>
-        <small>Windows 10 and 11, 64-bit</small>
-        <a class="btn primary" href="https://github.com/Seppel4201/pvnc/releases/latest/download/pvnc-windows-x64.zip">pvnc-windows-x64.zip</a>
+        <small>Windows 10 and 11, 64-bit. In PowerShell:</small>
+        <div class="cmd"><pre>irm https://seppel4201.github.io/pvnc/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
+        <a class="manual" href="https://github.com/Seppel4201/pvnc/releases/latest/download/pvnc-windows-x64.zip">or download pvnc-windows-x64.zip</a>
       </div>
       <div class="card">
         <h3>macOS</h3>
-        <small>Apple Silicon (M1 and newer)</small>
-        <a class="btn primary" href="https://github.com/Seppel4201/pvnc/releases/latest/download/pvnc-macos-arm64.zip">pvnc-macos-arm64.zip</a>
+        <small>Apple Silicon (M1 and newer). In Terminal:</small>
+        <div class="cmd"><pre>curl -fsSL https://seppel4201.github.io/pvnc/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
+        <a class="manual" href="https://github.com/Seppel4201/pvnc/releases/latest/download/pvnc-macos-arm64.zip">or download pvnc-macos-arm64.zip</a>
       </div>
       <div class="card">
         <h3>Linux</h3>
-        <small>x86-64. X11 and Wayland</small>
-        <a class="btn primary" href="https://github.com/Seppel4201/pvnc/releases/latest/download/pvnc-linux-x64.tar.gz">pvnc-linux-x64.tar.gz</a>
+        <small>x86-64, X11 and Wayland. In a terminal:</small>
+        <div class="cmd"><pre>curl -fsSL https://seppel4201.github.io/pvnc/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
+        <a class="manual" href="https://github.com/Seppel4201/pvnc/releases/latest/download/pvnc-linux-x64.tar.gz">or download pvnc-linux-x64.tar.gz</a>
       </div>
     </div>
-    <p class="note">All versions and changes: <a href="https://github.com/Seppel4201/pvnc/releases">GitHub Releases</a>. Prefer to build it yourself? <code>cargo build --release</code></p>
+    <h3 class="share-title">For a computer you want to control</h3>
+    <p class="sub">It shares itself after every login, so you can reach it from your other devices.</p>
+    <div class="cmd"><pre>$env:PVNC_SHARE=1; irm https://seppel4201.github.io/pvnc/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
+    <div class="cmd"><pre>curl -fsSL https://seppel4201.github.io/pvnc/install.sh | sh -s -- --share</pre><button class="copy" type="button">Copy</button></div>
+    <p class="note">The start window shows these lines too, with a copy button. <b>Updates follow you:</b> when you connect with a newer PVNC, the computer you control updates itself to your version, but only to files built and signed by the PVNC release workflow, never to an older version. All versions: <a href="https://github.com/Seppel4201/pvnc/releases">GitHub Releases</a>. Prefer to build it yourself? <code>cargo build --release</code></p>
   </div>
 </section>
 </main>
@@ -288,5 +301,16 @@
   </div>
 </footer>
 
+<script>
+  document.querySelectorAll('.copy').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var text = b.parentNode.querySelector('pre').textContent;
+      navigator.clipboard.writeText(text).then(function () {
+        b.textContent = 'Copied';
+        setTimeout(function () { b.textContent = 'Copy'; }, 1500);
+      });
+    });
+  });
+</script>
 </body>
 </html>
