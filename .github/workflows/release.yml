@@ -23,7 +23,8 @@ jobs:
           - os: macos-latest
             asset: pvnc-macos-arm64
             bin: pvnc
-          - os: ubuntu-22.04 # older glibc: runs on more distributions
+          # The PipeWire bindings need PipeWire 1.0 headers; 22.04 only has 0.3.48.
+          - os: ubuntu-24.04
             asset: pvnc-linux-x64
             bin: pvnc
     runs-on: ${{ matrix.os }}

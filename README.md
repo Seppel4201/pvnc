@@ -85,7 +85,7 @@ You don't have to look these up: the start window shows the right line for each 
 |---|---|---|
 | **Windows** 10/11 (64-bit) | [`pvnc-windows-x64.zip`](../../releases/latest/download/pvnc-windows-x64.zip) | Single exe, no installation |
 | **macOS** (Apple Silicon) | [`pvnc-macos-arm64.zip`](../../releases/latest/download/pvnc-macos-arm64.zip) | First start: right-click > Open |
-| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | X11 and Wayland, needs PipeWire (included in current distributions) |
+| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | X11 and Wayland. Ubuntu 24.04, Debian 13, Fedora 40 or newer (needs PipeWire) |
 
 All versions are listed under [Releases](../../releases). Unpack and start `pvnc` or `pvnc.exe`; a double-click is enough. No installation is needed.
 
