@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use pvnc_net::fingerprint;
 
+use crate::settings::{Keyboard, Settings};
 use crate::{Ctx, DEFAULT_PORT, discover, session};
 
 fn ask(prompt: &str) -> Result<String> {
@@ -66,13 +67,25 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
             );
         }
     }
-    println!("  i) IP-Adresse von Hand eingeben");
     let can_host = cfg!(target_os = "macos");
-    if can_host {
-        println!("  h) Diesen Rechner freigeben (Host)");
-    }
-
-    let choice = ask("\nAuswahl: ")?;
+    let choice = loop {
+        let keyboard = Settings::load(&ctx.dir).keyboard;
+        println!("  i) IP-Adresse von Hand eingeben");
+        if can_host {
+            println!("  h) Diesen Rechner freigeben (Host)");
+        }
+        println!("  t) Tastatur umschalten, jetzt: {}", keyboard.describe());
+        let choice = ask("\nAuswahl: ")?;
+        if !choice.eq_ignore_ascii_case("t") {
+            break choice;
+        }
+        let keyboard = match keyboard {
+            Keyboard::Text => Keyboard::Scancode,
+            Keyboard::Scancode => Keyboard::Text,
+        };
+        Settings { keyboard }.save(&ctx.dir)?;
+        println!("\nTastatur: {}\n", keyboard.describe());
+    };
     match choice.as_str() {
         "h" | "H" if can_host => {
             println!("\nStarte Host mit Kopplungscode. Beenden mit Strg+C.\n");

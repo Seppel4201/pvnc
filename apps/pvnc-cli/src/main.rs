@@ -3,6 +3,7 @@
 mod host;
 mod interactive;
 mod session;
+mod settings;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -62,7 +63,13 @@ enum Cmd {
     /// Mit einem Host koppeln (Name aus `discover` oder IP[:Port])
     Pair { host: String, code: String },
     /// Fenster öffnen und einen gekoppelten Host steuern
-    View { host: String },
+    View {
+        host: String,
+        /// Tastatur: text = Layout dieses Rechners (Standard), scancode = Layout des Hosts.
+        /// Wird gespeichert und gilt auch für spätere Verbindungen.
+        #[arg(long, value_enum)]
+        keyboard: Option<settings::Keyboard>,
+    },
     /// Verbindung ohne Fenster testen: misst fps, Datenrate, RTT und Verluste
     Connect {
         host: String,
@@ -77,6 +84,8 @@ enum Cmd {
 }
 
 pub struct Ctx {
+    /// Config folder (identity, trusted devices, settings).
+    pub dir: std::path::PathBuf,
     pub identity: Identity,
     pub trust: TrustStore,
     pub name: String,
@@ -97,6 +106,7 @@ fn load_ctx(cli: &Cli) -> Result<Ctx> {
         h.trim_end_matches(".local").to_owned()
     });
     Ok(Ctx {
+        dir,
         identity,
         trust,
         name,
@@ -124,7 +134,14 @@ fn main() -> Result<()> {
         .build()?;
     match cli.cmd {
         // The window must own the main thread (macOS requirement).
-        Some(Cmd::View { host }) => session::view(rt, ctx, &host),
+        Some(Cmd::View { host, keyboard }) => {
+            if let Some(k) = keyboard {
+                let mut s = settings::Settings::load(&ctx.dir);
+                s.keyboard = k;
+                s.save(&ctx.dir)?;
+            }
+            session::view(rt, ctx, &host)
+        }
         Some(cmd) => rt.block_on(run(ctx, cmd)),
         None => unreachable!("handled above"),
     }

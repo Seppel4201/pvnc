@@ -35,6 +35,18 @@ sucht Geräte im LAN, fragt bei ungekoppelten Hosts nach dem Kopplungscode und �
 das Fenster. Eine IP-Adresse lässt sich auch von Hand eingeben. Fehler bleiben sichtbar,
 bis Enter gedrückt wird.
 
+## Tastatur
+
+Standard ist der **Zeichen-Modus**: Was du tippst, kommt als Zeichen an. Es zählt also das
+Tastaturlayout des Rechners, an dem du sitzt (z. B. QWERTZ mit ä, ö, ü, ß, @ über AltGr),
+egal welches Layout der Host eingestellt hat. Tastenkürzel (Strg/Cmd/Win + Taste) und
+Sondertasten (Enter, Pfeile, F-Tasten) gehen als Tastenposition.
+
+Für Spiele oder wenn beide Seiten dasselbe Layout haben, gibt es den Modus
+**Tastenpositionen**: Dann entscheidet das Layout des Hosts. Umschalten im Menü (Taste `t`)
+oder mit `pvnc view --keyboard scancode "Name"` bzw. `--keyboard text`. Die Wahl wird
+gespeichert.
+
 ## Ausprobieren (Kommandozeile)
 
 Voraussetzung: [Rust](https://rustup.rs) ≥ 1.95.

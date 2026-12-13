@@ -157,6 +157,7 @@ pub fn view(rt: tokio::runtime::Runtime, ctx: Ctx, host: &str) -> Result<()> {
             let _ = ui_tx.send(e);
         }),
         stats: stats.clone(),
+        keyboard: crate::settings::Settings::load(&ctx.dir).keyboard.mode(),
     };
     let session = rt.spawn(async move {
         let res = run_session(conn, Some(frame_tx), Some(ui_rx), stats.clone(), None).await;

@@ -8,6 +8,7 @@
 mod gpu;
 mod keys;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -22,8 +23,21 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::PhysicalKey;
+use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
+
+/// How key presses reach the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyboardMode {
+    /// Typed characters are sent as text: the layout of this computer counts
+    /// (e.g. QWERTZ), whatever layout the host uses. Shortcuts and special keys
+    /// still go as key positions.
+    #[default]
+    Text,
+    /// Only key positions are sent; the host's own layout decides the character.
+    /// Best for games and when both sides use the same layout.
+    Scancode,
+}
 
 /// Events from the window to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +67,7 @@ pub struct ViewerOptions {
     pub frames: Receiver<Bytes>,
     pub events: Box<dyn Fn(ViewerEvent) + Send + Sync>,
     pub stats: Arc<Mutex<Stats>>,
+    pub keyboard: KeyboardMode,
 }
 
 /// Open the window and block until it is closed. Must run on the main thread.
@@ -86,6 +101,10 @@ struct State {
     stats: Arc<Mutex<Stats>>,
     title: String,
     last_title: Instant,
+    keyboard: KeyboardMode,
+    modifiers: ModifiersState,
+    /// Keys whose press went out as text (or was a dead key): their release is not sent.
+    swallowed: HashSet<KeyCode>,
 }
 
 impl State {
@@ -164,6 +183,9 @@ impl ApplicationHandler for App {
             stats: opts.stats,
             title: opts.title,
             last_title: Instant::now(),
+            keyboard: opts.keyboard,
+            modifiers: ModifiersState::empty(),
+            swallowed: HashSet::new(),
         });
     }
 
@@ -174,7 +196,10 @@ impl ApplicationHandler for App {
                 (st.events)(ViewerEvent::Closed);
                 el.exit();
             }
-            WindowEvent::Focused(false) => st.send(InputEvent::ReleaseAll),
+            WindowEvent::Focused(false) => {
+                st.swallowed.clear();
+                st.send(InputEvent::ReleaseAll);
+            }
             WindowEvent::Resized(_) => st.redraw.store(true, Ordering::Release),
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = st.normalize(position);
@@ -208,16 +233,34 @@ impl ApplicationHandler for App {
                     });
                 }
             }
+            WindowEvent::ModifiersChanged(m) => st.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let down = event.state == ElementState::Pressed;
+                if !down && st.swallowed.remove(&code) {
+                    return;
+                }
+                if down && st.keyboard == KeyboardMode::Text {
+                    match as_text(&event.logical_key, event.text.as_deref(), st.modifiers) {
+                        TextKey::Text(text) => {
+                            st.swallowed.insert(code);
+                            st.send(InputEvent::Text(text));
+                            return;
+                        }
+                        TextKey::Dead => {
+                            // The next key press brings the composed character.
+                            st.swallowed.insert(code);
+                            return;
+                        }
+                        TextKey::Key => {}
+                    }
+                }
                 // Repeats are forwarded as further key-downs: injected events do not
                 // auto-repeat on the host.
-                if let PhysicalKey::Code(code) = event.physical_key
-                    && let Some(hid_usage) = keys::to_hid(code)
-                {
-                    st.send(InputEvent::Key {
-                        hid_usage,
-                        down: event.state == ElementState::Pressed,
-                    });
+                if let Some(hid_usage) = keys::to_hid(code) {
+                    st.send(InputEvent::Key { hid_usage, down });
                 }
             }
             _ => {}
@@ -238,6 +281,38 @@ impl ApplicationHandler for App {
         el.set_control_flow(ControlFlow::WaitUntil(
             st.last_title + Duration::from_secs(1),
         ));
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum TextKey {
+    Text(String),
+    Dead,
+    Key,
+}
+
+/// Decide whether a key press goes out as text (text mode).
+///
+/// Printable characters go as text, including those typed with Shift or AltGr
+/// (Windows reports AltGr as Ctrl+Alt) or Option on macOS. Shortcuts with Ctrl, Cmd/Win,
+/// and non-printable keys (Enter, Tab, arrows, F keys) go as key positions.
+fn as_text(logical: &Key, text: Option<&str>, mods: ModifiersState) -> TextKey {
+    if matches!(logical, Key::Dead(_)) && !mods.super_key() {
+        return TextKey::Dead;
+    }
+    let Some(text) = text else {
+        return TextKey::Key;
+    };
+    let printable = !text.is_empty() && !text.chars().any(char::is_control);
+    // AltGr on Windows/Linux arrives as Ctrl+Alt; on macOS, Option types characters.
+    let altgr = (mods.control_key() && mods.alt_key())
+        || (cfg!(target_os = "macos") && mods.alt_key() && !mods.control_key());
+    let shortcut = mods.super_key() || (!altgr && (mods.control_key() || mods.alt_key()));
+    // Space stays a key so that it behaves like one (e.g. held in games, Quick Look).
+    if printable && !shortcut && text != " " {
+        TextKey::Text(text.to_owned())
+    } else {
+        TextKey::Key
     }
 }
 
@@ -379,4 +454,78 @@ fn start_presenter(
             }
         })?;
     ready_rx.recv().context("Videoausgabe-Thread beendet")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::NamedKey;
+
+    fn ch(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    #[test]
+    fn printable_characters_go_as_text() {
+        let none = ModifiersState::empty();
+        assert_eq!(
+            as_text(&ch("z"), Some("z"), none),
+            TextKey::Text("z".into())
+        );
+        assert_eq!(
+            as_text(&ch("Ä"), Some("Ä"), ModifiersState::SHIFT),
+            TextKey::Text("Ä".into())
+        );
+        // AltGr+Q on a German Windows keyboard.
+        let altgr = ModifiersState::CONTROL | ModifiersState::ALT;
+        assert_eq!(
+            as_text(&ch("@"), Some("@"), altgr),
+            TextKey::Text("@".into())
+        );
+    }
+
+    #[test]
+    fn shortcuts_and_special_keys_go_as_keys() {
+        let none = ModifiersState::empty();
+        assert_eq!(
+            as_text(&ch("c"), Some("\u{3}"), ModifiersState::CONTROL),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&ch("c"), Some("c"), ModifiersState::SUPER),
+            TextKey::Key
+        );
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                as_text(&ch("c"), Some("c"), ModifiersState::ALT),
+                TextKey::Key
+            );
+        }
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::Enter), Some("\r"), none),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::Backspace), Some("\u{8}"), none),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::ArrowLeft), None, none),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::Space), Some(" "), none),
+            TextKey::Key
+        );
+    }
+
+    #[test]
+    fn dead_keys_wait_for_the_composed_character() {
+        let none = ModifiersState::empty();
+        assert_eq!(as_text(&Key::Dead(Some('^')), None, none), TextKey::Dead);
+        assert_eq!(
+            as_text(&ch("ê"), Some("ê"), none),
+            TextKey::Text("ê".into())
+        );
+    }
 }

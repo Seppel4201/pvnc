@@ -2372,6 +2372,8 @@ dependencies = [
  "pvnc-pair",
  "pvnc-proto",
  "pvnc-viewer",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

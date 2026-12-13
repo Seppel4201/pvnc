@@ -1,1 +1,3 @@
 /target
+# Lokale Test-Konfigurationen (enthalten private Schlüssel)
+/.test

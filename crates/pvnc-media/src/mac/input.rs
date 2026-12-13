@@ -197,6 +197,9 @@ impl Injector {
                 let Some(ev) = CGEvent::new_keyboard_event(None, 0, down) else {
                     continue;
                 };
+                // No modifiers: with AltGr held on the viewer, Control+Option are down
+                // here, and the character must not turn into a shortcut.
+                CGEvent::set_flags(Some(&ev), CGEventFlags::empty());
                 unsafe {
                     CGEvent::keyboard_set_unicode_string(
                         Some(&ev),
