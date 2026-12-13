@@ -11,8 +11,9 @@ const PAM_PROMPT_ECHO_OFF: c_int = 1;
 const PAM_PROMPT_ECHO_ON: c_int = 2;
 const PAM_BUF_ERR: c_int = 5;
 const PAM_CONV_ERR: c_int = 19;
-/// Same value in Linux-PAM and OpenPAM.
+/// Same values in Linux-PAM and OpenPAM.
 const PAM_RHOST: c_int = 4;
+const PAM_AUTHTOK: c_int = 6;
 
 #[repr(C)]
 struct PamMessage {
@@ -133,6 +134,10 @@ pub fn verify(user: &str, password: &str) -> Result<bool> {
         }
         let rhost = CString::new("pvnc")?;
         let _ = set_item(handle, PAM_RHOST, rhost.as_ptr().cast());
+        // Hand over the password up front: macOS' Open Directory module (use_first_pass)
+        // never asks for it and fails without it. Linux-PAM refuses this item from
+        // applications; its modules ask through the conversation instead.
+        let _ = set_item(handle, PAM_AUTHTOK, creds.password.as_ptr().cast());
         let mut rc = authenticate(handle, 0);
         if rc == PAM_SUCCESS {
             // Locked or expired accounts must not get in either.
