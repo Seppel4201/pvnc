@@ -23,6 +23,9 @@ jobs:
           - os: macos-latest
             asset: pvnc-macos-arm64
             bin: pvnc
+          - os: ubuntu-22.04 # older glibc: runs on more distributions
+            asset: pvnc-linux-x64
+            bin: pvnc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -38,13 +41,15 @@ jobs:
           cd dist
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z a ../${{ matrix.asset }}.zip *
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            tar czf ../${{ matrix.asset }}.tar.gz *
           else
             zip -9 ../${{ matrix.asset }}.zip *
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}.zip
+          path: ${{ matrix.asset }}.*
 
   publish:
     needs: build
@@ -57,5 +62,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" pvnc-*.zip \
+          gh release create "$GITHUB_REF_NAME" pvnc-*.zip pvnc-*.tar.gz \
             --repo "$GITHUB_REPOSITORY" --title "PVNC $GITHUB_REF_NAME" --generate-notes

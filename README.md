@@ -7,10 +7,12 @@ keine zusätzliche VPN-App, keine Treiber, keine Installation.
 *Fast, secure remote desktop for macOS, Windows and Linux on your local network. One standalone
 binary with WireGuard built in; no port forwarding, no server, no account. GPL-3.0.*
 
+Website: <https://seppel4201.github.io/pvnc/>
+
 ## Download
 
-Fertige Programme gibt es unter [Releases](../../releases): `pvnc-windows-x64.zip` und
-`pvnc-macos-arm64.zip`. Entpacken und `pvnc` bzw. `pvnc.exe` starten (Doppelklick öffnet
+Fertige Programme gibt es unter [Releases](../../releases): `pvnc-windows-x64.zip`,
+`pvnc-macos-arm64.zip` und `pvnc-linux-x64.tar.gz`. Entpacken und `pvnc` bzw. `pvnc.exe` starten (Doppelklick öffnet
 ein Menü).
 
 macOS: Die Datei ist (noch) nicht von Apple signiert. Beim ersten Start daher im Finder
