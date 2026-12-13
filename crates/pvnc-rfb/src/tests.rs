@@ -36,6 +36,22 @@ fn serve(
         s.write_all(&[security.len() as u8]).unwrap();
         s.write_all(&security).unwrap();
         let chosen = read_u8(&mut s).unwrap();
+        if chosen == SEC_VNC {
+            let challenge: [u8; 16] = core::array::from_fn(|i| i as u8 * 3 + 1);
+            s.write_all(&challenge).unwrap();
+            let mut answer = [0u8; 16];
+            s.read_exact(&mut answer).unwrap();
+            let ok = answer == auth::vnc_response(&challenge, "vncpass");
+            seen.credentials = Some((
+                String::new(),
+                if ok { "vncpass".into() } else { "?".into() },
+            ));
+            if !ok {
+                s.write_all(&1u32.to_be_bytes()).unwrap();
+                s.write_all(&0u32.to_be_bytes()).unwrap();
+                return seen;
+            }
+        }
         if chosen == SEC_APPLE {
             let server = auth::server::Server::new(&mut rand::thread_rng());
             let p = &server.params;
@@ -223,6 +239,30 @@ fn without_apple_login_nothing_is_sent() {
         "{err}"
     );
     assert!(h.join().unwrap().is_empty(), "no choice, no password sent");
+}
+
+#[test]
+fn vnc_password_only_without_user_name() {
+    // KDE / x11vnc: only the classic VNC password. Empty user name = opt in.
+    let (addr, server) = serve(vec![SEC_VNC], |_| {});
+    let conn = connect(&addr, "", "vncpass", T).unwrap();
+    assert_eq!(conn.width(), 100);
+    drop(conn);
+    assert_eq!(
+        server.join().unwrap().credentials,
+        Some((String::new(), "vncpass".into()))
+    );
+}
+
+#[test]
+fn mac_login_is_preferred_over_vnc_password() {
+    let (addr, server) = serve(vec![SEC_VNC, SEC_APPLE], |_| {});
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    drop(conn);
+    assert_eq!(
+        server.join().unwrap().credentials,
+        Some((USER.into(), PASS.into()))
+    );
 }
 
 #[test]

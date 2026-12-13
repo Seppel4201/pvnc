@@ -704,9 +704,8 @@ impl App {
                 }
             });
         ui.add_space(4.0);
-        let ready = !self.direct_target.trim().is_empty()
-            && !self.direct_user.trim().is_empty()
-            && !self.direct_password.is_empty();
+        // No user name: a VNC server with only a VNC password (KDE, x11vnc).
+        let ready = !self.direct_target.trim().is_empty() && !self.direct_password.is_empty();
         if ui
             .add_enabled(ready, egui::Button::new("Connect"))
             .clicked()
@@ -718,8 +717,10 @@ impl App {
         ui.label(
             egui::RichText::new(
                 "Uses the screen sharing built into the other computer: nothing to install \
-                 there. Log in with that computer's account. On a Mac, turn on System \
-                 Settings > General > Sharing > Screen Sharing.",
+                 there. Log in with that computer's account. Turn it on there first: \
+                 Mac: System Settings > General > Sharing > Screen Sharing. Windows Pro: \
+                 Settings > System > Remote Desktop. Ubuntu: Settings > System > Remote Desktop. \
+                 VNC servers with only a VNC password (KDE, x11vnc): leave the user name empty.",
             )
             .weak(),
         );

@@ -22,6 +22,9 @@ use num_bigint::BigUint;
 pub const DEFAULT_PORT: u16 = 5900;
 
 const SEC_NONE: u8 = 1;
+/// Classic VNC password (DES challenge, at most 8 characters). Only used when no user
+/// name is given: an account password must never go out this weakly protected.
+const SEC_VNC: u8 = 2;
 const SEC_APPLE: u8 = 30;
 
 const ENC_RAW: i32 = 0;
@@ -57,7 +60,8 @@ pub enum Error {
     Rejected(String),
     #[error(
         "The target offers no login with user name and password (offered: {0:?}). \
-         On a Mac: System Settings > General > Sharing > turn on Screen Sharing."
+         On a Mac: System Settings > General > Sharing > turn on Screen Sharing. For a VNC \
+         server with only a VNC password (e.g. KDE, x11vnc), leave the user name empty."
     )]
     NoSupportedSecurity(Vec<u8>),
     #[error("The target refuses the connection: {0}")]
@@ -315,8 +319,11 @@ fn handshake(
     }
     let mut offered = vec![0u8; n as usize];
     r.read_exact(&mut offered)?;
-    let chosen = if offered.contains(&SEC_APPLE) {
+    let vnc_password_only = username.is_empty();
+    let chosen = if offered.contains(&SEC_APPLE) && !vnc_password_only {
         SEC_APPLE
+    } else if offered.contains(&SEC_VNC) && vnc_password_only && !password.is_empty() {
+        SEC_VNC
     } else if offered.contains(&SEC_NONE) {
         SEC_NONE
     } else {
@@ -343,6 +350,10 @@ fn handshake(
         };
         let answer = auth::respond(&params, username, password, &mut rand::thread_rng())?;
         w.write_all(&answer)?;
+    } else if chosen == SEC_VNC {
+        let mut challenge = [0u8; 16];
+        r.read_exact(&mut challenge)?;
+        w.write_all(&auth::vnc_response(&challenge, password))?;
     }
 
     if read_u32(&mut r)? != 0 {

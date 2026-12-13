@@ -36,13 +36,13 @@
 | | **Direct** (default) | **PVNC host mode** |
 |---|---|---|
 | On the other computer | nothing: its built-in screen sharing | PVNC, sharing turned on |
-| Targets today | macOS (Screen Sharing) | macOS, Windows, Linux |
+| Targets | macOS (Screen Sharing), Windows Pro (Remote Desktop), Linux (GNOME Remote Desktop, xrdp, VNC servers) | macOS, Windows, Linux |
 | Login | that computer's user name and password | that computer's user name and password |
-| Picture | VNC (ZRLE), decoded and drawn on the GPU | H.264 video over UDP, hardware encoding on the Mac |
-| Encryption | login encrypted; use it in your own network or through a VPN | WireGuard, always on |
+| Picture | RDP (RemoteFX) or VNC (ZRLE), drawn on the GPU | H.264 video over UDP, hardware encoding on the Mac |
+| Encryption | RDP: whole session (TLS). Mac/VNC: login only; use it in your own network or through a VPN | WireGuard, always on |
 | Best for | quick help, servers you do not want to install anything on | daily work, video, the smoothest feel |
 
-**Direct** is the start window's main form: type the address, user name and password, click **Connect**. Windows targets (through Remote Desktop/RDP) are planned next.
+**Direct** is the start window's main form: type the address, user name and password, click **Connect**. PVNC finds out by itself whether the other computer speaks Remote Desktop (RDP, port 3389) or VNC (port 5900).
 
 ## Why PVNC?
 
@@ -51,7 +51,7 @@ Classic VNC sends image tiles over TCP. Motion stutters, and one lost packet hol
 - ⚡ **Low latency.** Hardware encoding on the Mac (VideoToolbox), a lean pipeline on Windows and Linux. The viewer drops stale frames instead of waiting for them.
 - 🔒 **WireGuard built in.** Every connection runs through a WireGuard tunnel inside the program itself. No VPN client, no drivers, no admin rights.
 - 🏠 **No port forwarding.** Devices find each other on the local network automatically (mDNS and a network scan). Nothing to configure on the router.
-- 🧩 **Nothing to install on the target.** In direct mode PVNC talks to the screen sharing that macOS already has. Turn it on once and connect.
+- 🧩 **Nothing to install on the target.** In direct mode PVNC talks to the screen sharing the system already has: Screen Sharing on macOS, Remote Desktop on Windows and GNOME. Turn it on once and connect.
 - 🖥️ **macOS, Windows, Linux.** Every computer can control others with a single program; in host mode every computer can also be controlled.
 - 🔑 **Your existing account.** Log in with the user name and password of the other computer. No extra passwords to manage.
 - ⌨️ **Your keyboard layout wins.** QWERTZ, AZERTY, umlauts, AltGr: what you type is what arrives, whatever layout the other computer uses.
@@ -116,15 +116,23 @@ All versions are listed under [Releases](../../releases). Unpack and start `pvnc
 | System | Control others | Be controlled directly (nothing installed) | Be controlled in host mode |
 |---|:---:|---|---|
 | macOS | ✅ | ✅ built-in Screen Sharing | ✅ ScreenCaptureKit + VideoToolbox (hardware) |
-| Windows 10/11 | ✅ | planned (Remote Desktop, Pro editions) | ✅ Desktop Duplication + OpenH264 |
-| Linux, X11 | ✅ | – | ✅ X11 (MIT-SHM) + OpenH264 |
-| Linux, Wayland | ✅ | – | ✅ Desktop portal + PipeWire (GNOME, KDE; view only on wlroots) |
+| Windows 10/11 | ✅ | ✅ built-in Remote Desktop (Pro, Enterprise, Education; not Home) | ✅ Desktop Duplication + OpenH264 |
+| Linux, X11 | ✅ | ✅ xrdp, or a VNC server (x11vnc, TigerVNC) | ✅ X11 (MIT-SHM) + OpenH264 |
+| Linux, Wayland | ✅ | ✅ GNOME Remote Desktop (RDP), KDE Desktop Sharing (VNC) | ✅ Desktop portal + PipeWire (GNOME, KDE; view only on wlroots) |
 
 ## Connected in a minute
 
-**1. On the Mac you want to control:** open System Settings > General > Sharing and turn on **Screen Sharing**. That is all; nothing gets installed there. (Under the *i* next to it you can limit access to certain users.)
+**1. On the computer you want to control,** turn on its built-in screen sharing once. Nothing gets installed there.
 
-**2. On your computer:** start `pvnc` with a double-click. Enter the Mac's address (IP or name, e.g. `mac-mini.local`), the user name and password you use to sign in on that Mac, and click **Connect**.
+| Target | Where to turn it on | Log in with |
+|---|---|---|
+| Mac | System Settings > General > Sharing > **Screen Sharing** (the *i* next to it limits access to certain users) | the Mac's user name and password |
+| Windows Pro | Settings > System > **Remote Desktop** | the Windows user name and password (Microsoft account: its e-mail address and password) |
+| Ubuntu / GNOME | Settings > System > **Remote Desktop** (Remote Login, or Desktop Sharing with its own user name and password) | the user name and password shown there |
+| Linux with xrdp | `sudo apt install xrdp` | the Linux user name and password |
+| KDE, x11vnc, other VNC servers | the server's own settings | leave the user name empty, enter the VNC password |
+
+**2. On your computer:** start `pvnc` with a double-click. Enter the address (IP or name, e.g. `mac-mini.local`), the user name and password, and click **Connect**.
 
 <p align="center"><img src="docs/img/connect.png" alt="Start window: Connect to a computer with the fields Computer, User name and Password and a Connect button" width="460"></p>
 
@@ -134,7 +142,7 @@ PVNC remembers the address and user name, never the password.
 
 ### Host mode: PVNC on both computers
 
-For the smoothest picture, or to control Windows and Linux computers today, run PVNC on both sides. Open *PVNC host mode* in the start window:
+For the smoothest picture, or to control a computer without built-in screen sharing (e.g. Windows Home), run PVNC on both sides. Open *PVNC host mode* in the start window:
 
 1. On the computer you want to control, click **Start sharing** (or install it with the `--share` line above, then it shares after every login).
 2. On your computer, the list shows every PVNC computer on the network (**Scan network** scans again). Click **Connect**, or enter its IP address by hand.
@@ -149,8 +157,9 @@ For the smoothest picture, or to control Windows and Linux computers today, run 
 <summary><b>Prefer the command line?</b></summary>
 
 ```sh
-# Direct: a Mac with Screen Sharing turned on, nothing installed there
-pvnc direct 192.168.1.20 -u anna      # asks for the password
+# Direct: the target's built-in screen sharing, nothing installed there
+pvnc direct 192.168.1.20 -u anna      # asks for the password; finds out RDP or VNC
+pvnc direct 192.168.1.30 -u anna --protocol rdp
 
 # Host mode: computer to be controlled
 pvnc host                              # share; log in with an account of this computer
@@ -179,10 +188,16 @@ For games, or when both sides use the same layout, there is **key position** mod
 
 ## Security
 
-**Direct mode**
+**Direct mode, Remote Desktop (Windows, GNOME, xrdp)**
 
-- The login uses Apple's own method for Screen Sharing: user name and password are encrypted with a key agreed by Diffie-Hellman (AES-128) and checked by macOS itself. PVNC never stores the password.
-- PVNC only logs in with the account password. If the target offers nothing but the classic VNC password, PVNC refuses instead of falling back.
+- The whole session runs through TLS. The login uses Network Level Authentication (CredSSP) where the target supports it, so the password is checked before a desktop is even started, and it is bound to the target's TLS key.
+- These computers use self-signed certificates. PVNC remembers each target's certificate on the first connection (like SSH) and refuses to connect if it changes later. After reinstalling a target, accept its new certificate once with `pvnc direct <address> --new-certificate`.
+- PVNC never offers the old "standard RDP security", which has no real encryption.
+
+**Direct mode, Mac and VNC**
+
+- On a Mac the login uses Apple's own method for Screen Sharing: user name and password are encrypted with a key agreed by Diffie-Hellman (AES-128) and checked by macOS itself. PVNC never stores the password.
+- PVNC never sends an account password over the classic VNC password method (DES, 8 characters). That method is only used when you leave the user name empty, for servers that have their own VNC password.
 - The picture and the keystrokes after the login are **not encrypted**, as with any standard VNC connection. Use direct mode in your own network, or through a VPN (for example WireGuard on your router) when you are away.
 
 **Host mode**
@@ -194,7 +209,7 @@ For games, or when both sides use the same layout, there is **key position** mod
 - **Stay logged in:** When ticked, the host remembers your device's key. Otherwise the login lasts for the next session only and is discarded afterwards (also after 2 minutes if no session follows).
 - **Only logged-in devices** get through. The endpoint drops unknown handshakes before it creates any state.
 - Discovery (mDNS/Bonjour and the network scan on UDP 47501) only reveals name, port and public key. The host answers scan requests from private networks only.
-- **Ports:** direct mode uses TCP 5900 on the target (Screen Sharing). Host mode uses UDP 47500 for sessions, UDP 47501 for the network scan, TCP 47500 for logging in. No router configuration is needed on the LAN. The firewall may ask on first start.
+- **Ports:** direct mode uses TCP 3389 (Remote Desktop) or TCP 5900 (Screen Sharing, VNC) on the target. Host mode uses UDP 47500 for sessions, UDP 47501 for the network scan, TCP 47500 for logging in. No router configuration is needed on the LAN. The firewall may ask on first start.
 - Keys and known devices are stored readable only by your user in `~/Library/Application Support/de.pvnc.pvnc/` (macOS), `%APPDATA%\pvnc\pvnc\config\` (Windows) or `~/.config/pvnc/` (Linux).
 
 ## Building from source
@@ -211,6 +226,7 @@ Code layout (details in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md), German):
 
 | Crate | Purpose |
 |---|---|
+| `pvnc-rdp` | Remote Desktop client (built on [IronRDP](https://github.com/Devolutions/IronRDP)) for Windows, GNOME and xrdp targets |
 | `pvnc-rfb` | VNC client for the screen sharing built into the target, including Apple's login |
 | `pvnc-proto` | Messages, input events, video fragmentation and loss-tolerant reassembly |
 | `pvnc-net` | Encrypted UDP endpoint based on WireGuard |

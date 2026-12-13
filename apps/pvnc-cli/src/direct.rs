@@ -1,7 +1,12 @@
 //! Direct connection: control a computer through the screen sharing built into its
-//! operating system (macOS Screen Sharing over VNC). Nothing of ours runs there; the
-//! login is the target's own account.
+//! operating system. Nothing of ours runs there; the login is the target's own account.
+//!
+//! - Mac: Screen Sharing (VNC, port 5900), see `pvnc-rfb`.
+//! - Windows Pro, GNOME Linux, xrdp: Remote Desktop (RDP, port 3389), see `pvnc-rdp`.
 
+use std::collections::BTreeMap;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -15,9 +20,321 @@ use pvnc_viewer::{Damage, KeyboardMode, Pixels, Source, Stats, ViewerEvent, View
 
 /// How long connecting and logging in may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait for a port to answer when finding out what the target speaks.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Desktop size asked of RDP servers; the window scales it.
+const RDP_SIZE: (u16, u16) = (1920, 1080);
+
+/// Which built-in screen sharing the target speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Protocol {
+    /// Find out by trying the ports
+    Auto,
+    /// VNC (macOS Screen Sharing, VNC servers)
+    Vnc,
+    /// RDP (Windows Remote Desktop, GNOME Remote Desktop, xrdp)
+    Rdp,
+}
 
 /// Connect, open the window and block until it is closed. Must run on the main thread.
-pub fn view(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> Result<()> {
+pub fn view(
+    dir: &Path,
+    addr: &str,
+    user: &str,
+    password: &str,
+    keyboard: KeyboardMode,
+    protocol: Protocol,
+) -> Result<()> {
+    let protocol = match protocol {
+        Protocol::Auto => detect(addr)?,
+        p => p,
+    };
+    match protocol {
+        Protocol::Rdp => view_rdp(dir, addr, user, password, keyboard),
+        _ => view_vnc(addr, user, password, keyboard),
+    }
+}
+
+/// The port given in `addr`, if any (IPv6 only in brackets).
+fn explicit_port(addr: &str) -> Option<u16> {
+    let addr = addr.trim();
+    if let Some(rest) = addr.strip_prefix('[') {
+        return rest.split_once("]:").and_then(|(_, p)| p.parse().ok());
+    }
+    match addr.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => port.parse().ok(),
+        _ => None,
+    }
+}
+
+fn host_only(addr: &str) -> &str {
+    let addr = addr.trim();
+    if let Some(rest) = addr.strip_prefix('[') {
+        return rest.split_once(']').map_or(rest, |(h, _)| h);
+    }
+    match addr.rsplit_once(':') {
+        Some((host, _)) if !host.contains(':') => host,
+        _ => addr,
+    }
+}
+
+/// Find out whether the target runs RDP or VNC. RDP wins when both answer: it encrypts
+/// the whole session.
+fn detect(addr: &str) -> Result<Protocol> {
+    if let Some(port) = explicit_port(addr) {
+        return Ok(if (3389..=3399).contains(&port) {
+            Protocol::Rdp
+        } else {
+            Protocol::Vnc
+        });
+    }
+    let host = host_only(addr).to_owned();
+    let probe = |port: u16| {
+        let host = host.clone();
+        std::thread::spawn(move || -> std::io::Result<()> {
+            let sock = (host.as_str(), port)
+                .to_socket_addrs()?
+                .next()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+            TcpStream::connect_timeout(&sock, PROBE_TIMEOUT).map(drop)
+        })
+    };
+    let (rdp, vnc) = (probe(pvnc_rdp::DEFAULT_PORT), probe(5900));
+    let rdp = rdp
+        .join()
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
+    let vnc = vnc
+        .join()
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
+    tracing::debug!("probe {host}: rdp {rdp:?}, vnc {vnc:?}");
+    match (rdp, vnc) {
+        (Ok(()), _) => Ok(Protocol::Rdp),
+        (_, Ok(())) => Ok(Protocol::Vnc),
+        (Err(r), Err(v)) => {
+            use std::io::ErrorKind::*;
+            if r.kind() == NotFound || v.kind() == NotFound {
+                anyhow::bail!("{host}: address not found");
+            }
+            let silent = [r.kind(), v.kind()]
+                .iter()
+                .all(|k| matches!(k, TimedOut | WouldBlock));
+            if silent {
+                anyhow::bail!(
+                    "{host} does not answer. Check the address, that the computer is on, and \
+                     that screen sharing is turned on there (Mac: Screen Sharing; Windows Pro: \
+                     Settings > System > Remote Desktop; Ubuntu: Settings > System > Remote \
+                     Desktop)."
+                );
+            }
+            anyhow::bail!(
+                "{host} has no screen sharing turned on. Mac: System Settings > General > \
+                 Sharing > Screen Sharing. Windows Pro: Settings > System > Remote Desktop. \
+                 Ubuntu: Settings > System > Remote Desktop."
+            );
+        }
+    }
+}
+
+/// Certificates of RDP targets seen before (trust on first use).
+fn cert_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("rdp_certificates.json")
+}
+
+fn load_pins(dir: &Path) -> BTreeMap<String, String> {
+    std::fs::read(cert_file(dir))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn hex(fp: &pvnc_rdp::Fingerprint) -> String {
+    fp.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<pvnc_rdp::Fingerprint> {
+    let mut out = [0u8; 32];
+    if s.len() != 64 {
+        return None;
+    }
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Forget the pinned certificate of `addr`, so the next connection accepts a new one.
+pub fn forget_certificate(dir: &Path, addr: &str) -> Result<bool> {
+    let mut pins = load_pins(dir);
+    let removed = pins.remove(&pin_key(addr)).is_some();
+    if removed {
+        std::fs::write(cert_file(dir), serde_json::to_vec_pretty(&pins)?)?;
+    }
+    Ok(removed)
+}
+
+fn pin_key(addr: &str) -> String {
+    let (host, port) = pvnc_rdp::target(addr);
+    format!("{}:{port}", host.to_lowercase())
+}
+
+fn view_rdp(
+    dir: &Path,
+    addr: &str,
+    user: &str,
+    password: &str,
+    keyboard: KeyboardMode,
+) -> Result<()> {
+    let key = pin_key(addr);
+    let mut pins = load_pins(dir);
+    let pin = match pins.get(&key).and_then(|h| unhex(h)) {
+        Some(fp) => pvnc_rdp::Pin::Expect(fp),
+        None => pvnc_rdp::Pin::FirstUse,
+    };
+    let conn = pvnc_rdp::connect(pvnc_rdp::Options {
+        addr,
+        user,
+        password,
+        size: RDP_SIZE,
+        timeout: CONNECT_TIMEOUT,
+        pin,
+    })
+    .map_err(|e| explain_rdp(addr, e))?;
+    if pin == pvnc_rdp::Pin::FirstUse {
+        pins.insert(key, hex(&conn.fingerprint()));
+        if let Err(e) = std::fs::write(cert_file(dir), serde_json::to_vec_pretty(&pins)?) {
+            tracing::warn!("could not save the certificate of {addr}: {e}");
+        }
+    }
+    let (w, h) = (u32::from(conn.width()), u32::from(conn.height()));
+    let title = format!("{} (Remote Desktop)", host_only(addr));
+    tracing::info!("Connected to {title}, {w}x{h}");
+
+    let pixels = Arc::new(Pixels::new(w, h));
+    let stats = Arc::new(Mutex::new(Stats::default()));
+    let input = conn.input();
+    let bytes = conn.bytes_counter();
+    let updates = Arc::new(AtomicU64::new(0));
+    let session = {
+        let pixels = pixels.clone();
+        let stats = stats.clone();
+        let updates = updates.clone();
+        std::thread::Builder::new()
+            .name("pvnc-rdp".into())
+            .spawn(move || {
+                let r = conn.run(|u| {
+                    let (x, y, dw, dh) = u.damage;
+                    pixels.update(
+                        u32::from(u.width),
+                        u32::from(u.height),
+                        u.data,
+                        Damage {
+                            x: u32::from(x),
+                            y: u32::from(y),
+                            w: u32::from(dw),
+                            h: u32::from(dh),
+                        },
+                    );
+                    updates.fetch_add(1, Ordering::Relaxed);
+                    true
+                });
+                stats.lock().ended = true;
+                r
+            })?
+    };
+    spawn_stats(stats.clone(), updates, bytes);
+
+    let mapper = Mutex::new(RdpMapper {
+        input: input.clone(),
+        pixels: pixels.clone(),
+    });
+    let closer = input.clone();
+    let result = pvnc_viewer::run(ViewerOptions {
+        title,
+        video_width: w,
+        video_height: h,
+        source: Source::Pixels(pixels),
+        events: Box::new(move |ev| match ev {
+            ViewerEvent::Input(i) => mapper.lock().handle(i),
+            ViewerEvent::Closed => closer.close(),
+            ViewerEvent::RequestKeyframe => {}
+        }),
+        stats,
+        keyboard,
+    });
+    input.close();
+    match session.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(anyhow::anyhow!("{e}")).context("Connection lost"),
+        Err(_) => anyhow::bail!("session thread crashed"),
+    }
+    result
+}
+
+fn explain_rdp(addr: &str, e: pvnc_rdp::Error) -> anyhow::Error {
+    use std::io::ErrorKind;
+    let host = host_only(addr);
+    match &e {
+        pvnc_rdp::Error::Io(io) => match io.kind() {
+            ErrorKind::ConnectionRefused => anyhow::anyhow!(
+                "{host} does not accept Remote Desktop connections. Turn it on there \
+                 (Windows Pro: Settings > System > Remote Desktop; Ubuntu: Settings > System > \
+                 Remote Desktop)."
+            ),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => anyhow::anyhow!(
+                "{host} does not answer. Check the address and that the computer is on."
+            ),
+            ErrorKind::NotFound => anyhow::anyhow!("{host}: address not found"),
+            _ => anyhow::anyhow!("{host}: {io}"),
+        },
+        pvnc_rdp::Error::CertificateChanged(_) => anyhow::anyhow!(
+            "{host}: {e} To accept the new certificate: pvnc direct {addr} --new-certificate"
+        ),
+        _ => anyhow::anyhow!("{host}: {e}"),
+    }
+}
+
+/// Turns the window's input events into RDP input.
+struct RdpMapper {
+    input: pvnc_rdp::Input,
+    pixels: Arc<Pixels>,
+}
+
+impl RdpMapper {
+    fn handle(&mut self, ev: InputEvent) {
+        use pvnc_rdp::MouseButton as B;
+        match ev {
+            InputEvent::MouseMove { x, y } => {
+                let (w, h) = self.pixels.size();
+                let scale =
+                    |v: u16, size: u32| (v as u64 * size.saturating_sub(1) as u64 / 65535) as u16;
+                self.input.mouse_move(scale(x, w), scale(y, h));
+            }
+            InputEvent::MouseButton { button, down } => {
+                let b = match button {
+                    MouseButton::Left => B::Left,
+                    MouseButton::Middle => B::Middle,
+                    MouseButton::Right => B::Right,
+                    MouseButton::Back => B::X1,
+                    MouseButton::Forward => B::X2,
+                };
+                self.input.button(b, down);
+            }
+            InputEvent::Scroll { dx, dy } => {
+                if dy != 0 {
+                    self.input.wheel(true, dy);
+                }
+                if dx != 0 {
+                    self.input.wheel(false, dx);
+                }
+            }
+            InputEvent::Key { hid_usage, down } => self.input.key(hid_usage, down),
+            InputEvent::Text(text) => self.input.text(&text),
+            InputEvent::ReleaseAll => self.input.release_all(),
+        }
+    }
+}
+
+fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> Result<()> {
     let conn =
         pvnc_rfb::connect(addr, user, password, CONNECT_TIMEOUT).map_err(|e| explain(addr, e))?;
     let (w, h) = (conn.width() as u32, conn.height() as u32);
