@@ -28,6 +28,8 @@ fn serve(
     let addr = listener.local_addr().unwrap().to_string();
     let h = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
+        // A test that goes wrong must fail, not hang.
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut seen = Seen::default();
         s.write_all(b"RFB 003.889\n").unwrap();
         let mut v = [0u8; 12];
@@ -225,6 +227,7 @@ fn without_apple_login_nothing_is_sent() {
     let addr = listener.local_addr().unwrap().to_string();
     let h = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         s.write_all(b"RFB 003.889\n").unwrap();
         let mut v = [0u8; 12];
         s.read_exact(&mut v).unwrap();
