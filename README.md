@@ -1,169 +1,165 @@
 <p align="center">
-  <img src="docs/img/banner.png" alt="PVNC – schneller, sicherer Remote-Desktop mit eingebautem WireGuard" width="100%">
+  <img src="docs/img/banner.png" alt="PVNC – fast, secure remote desktop with built-in WireGuard" width="100%">
 </p>
 
 <p align="center">
   <a href="../../releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/Seppel4201/pvnc?label=Download&color=22d3ee"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Seppel4201/pvnc/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="Lizenz: GPL-3.0" src="https://img.shields.io/badge/Lizenz-GPL--3.0-a78bfa"></a>
-  <img alt="Plattformen" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-1f2a44">
+  <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-a78bfa"></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-1f2a44">
 </p>
 
 <p align="center">
-  <b>Remote-Desktop, der sich wie lokal anfühlt.</b><br>
-  Bildübertragung als H.264-Video mit niedriger Latenz, verschlüsselt mit eingebautem WireGuard.<br>
-  Ein Programm. Keine Portfreigaben, kein Server, kein Konto, kein Abo.
+  <b>Remote desktop that feels local.</b><br>
+  The screen is streamed as low-latency H.264 video, encrypted with WireGuard built into the program.<br>
+  One program. No port forwarding, no server, no account, no subscription.
 </p>
 
 <p align="center">
   <a href="#download">Download</a> ·
-  <a href="#in-einer-minute-verbunden">Schnellstart</a> ·
-  <a href="#sicherheit">Sicherheit</a> ·
-  <a href="https://seppel4201.github.io/pvnc/">Website</a> ·
-  <a href="#english">English</a>
+  <a href="#connected-in-a-minute">Quick start</a> ·
+  <a href="#security">Security</a> ·
+  <a href="https://seppel4201.github.io/pvnc/">Website</a>
 </p>
 
 ---
 
 <p align="center">
-  <img src="docs/img/viewer.png" alt="PVNC-Viewer-Fenster: ein entfernter Linux-Desktop mit 60 fps, die Titelleiste zeigt Bildrate, Datenrate und Latenz" width="900">
-  <br><sub>Der Viewer zeigt einen entfernten Linux-Desktop. In der Titelleiste stehen Bildrate, Datenrate und Umlaufzeit live.</sub>
+  <img src="docs/img/viewer.png" alt="PVNC viewer window showing a remote Linux desktop at 60 fps; the title bar shows frame rate, data rate and latency" width="900">
+  <br><sub>The viewer showing a remote Linux desktop. The title bar shows frame rate, data rate and round-trip time live.</sub>
 </p>
 
-## Warum PVNC?
+## Why PVNC?
 
-Klassisches VNC schickt Bildkacheln über TCP. Bei Bewegung ruckelt es, und ein verlorenes Paket hält alles auf. PVNC arbeitet wie Streaming- und Spiele-Tools: Der Bildschirm wird als Video kodiert und über UDP verschickt.
+Classic VNC sends image tiles over TCP. Motion stutters, and one lost packet holds everything up. PVNC works like streaming and gaming tools: the screen is encoded as video and sent over UDP.
 
-- ⚡ **Niedrige Latenz.** Hardware-Encoding auf dem Mac (VideoToolbox), schlanke Pipeline auf Windows und Linux. Der Empfänger verwirft alte Bilder, statt auf sie zu warten.
-- 🔒 **WireGuard eingebaut.** Jede Verbindung läuft durch einen WireGuard-Tunnel im Programm selbst. Kein VPN-Client, keine Treiber, keine Admin-Rechte.
-- 🏠 **Keine Portfreigaben.** Geräte finden sich im lokalen Netz von selbst (mDNS). Am Router wird nichts eingestellt.
-- 🖥️ **macOS, Windows, Linux.** Jeder Rechner kann steuern und gesteuert werden, mit einem einzigen Programm.
-- ⌨️ **Deine Tastatur zählt.** QWERTZ, Umlaute, AltGr: Es kommt an, was du tippst, egal welches Layout der andere Rechner hat.
-- 🆓 **Frei und offen.** GPL-3.0, geschrieben in Rust. Kein Konto, keine Telemetrie, keine Cloud dazwischen.
+- ⚡ **Low latency.** Hardware encoding on the Mac (VideoToolbox), a lean pipeline on Windows and Linux. The viewer drops stale frames instead of waiting for them.
+- 🔒 **WireGuard built in.** Every connection runs through a WireGuard tunnel inside the program itself. No VPN client, no drivers, no admin rights.
+- 🏠 **No port forwarding.** Devices find each other on the local network automatically (mDNS and a network scan). Nothing to configure on the router.
+- 🖥️ **macOS, Windows, Linux.** Every computer can control and be controlled, with a single program.
+- 🔑 **Your existing account.** Log in with the user name and password of the other computer. No extra passwords to manage.
+- ⌨️ **Your keyboard layout wins.** QWERTZ, AZERTY, umlauts, AltGr: what you type is what arrives, whatever layout the other computer uses.
+- 🆓 **Free and open.** GPL-3.0, written in Rust. No account, no telemetry, no cloud in between.
 
-| | Klassisches VNC | PVNC |
+| | Classic VNC | PVNC |
 |---|---|---|
-| Bild | Kacheln, Software-Kompression | H.264-Video (Hardware auf dem Mac) |
-| Transport | TCP, der Viewer fragt Bilder an | UDP, der Host schickt jedes Bild sofort |
-| Paketverlust | blockiert alles | betroffenes Bild wird verworfen, neues Keyframe angefordert |
-| Verschlüsselung | je nach Server und Einstellung | WireGuard, immer an |
-| Einrichtung | IP-Adresse, Port, eigenes VNC-Passwort | automatische Suche, Anmeldung mit dem vorhandenen Benutzerkonto |
+| Image | Tiles, software compression | H.264 video (hardware on the Mac) |
+| Transport | TCP, the viewer requests frames | UDP, the host sends every frame right away |
+| Packet loss | blocks everything | the affected frame is dropped, a new keyframe is requested |
+| Encryption | depends on server and settings | WireGuard, always on |
+| Setup | IP address, port, separate VNC password | automatic discovery, log in with the existing user account |
 
 ## Download
 
-| System | Datei | Hinweis |
+| System | File | Note |
 |---|---|---|
-| **Windows** 10/11 (64 Bit) | [`pvnc-windows-x64.zip`](../../releases/latest/download/pvnc-windows-x64.zip) | Einzelne exe, keine Installation |
-| **macOS** (Apple Silicon) | [`pvnc-macos-arm64.zip`](../../releases/latest/download/pvnc-macos-arm64.zip) | Beim ersten Start: Rechtsklick > Öffnen |
-| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | X11 und Wayland, braucht PipeWire (bei aktuellen Distributionen dabei) |
+| **Windows** 10/11 (64-bit) | [`pvnc-windows-x64.zip`](../../releases/latest/download/pvnc-windows-x64.zip) | Single exe, no installation |
+| **macOS** (Apple Silicon) | [`pvnc-macos-arm64.zip`](../../releases/latest/download/pvnc-macos-arm64.zip) | First start: right-click > Open |
+| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | X11 and Wayland, needs PipeWire (included in current distributions) |
 
-Alle Versionen stehen unter [Releases](../../releases). Entpacken und `pvnc` bzw. `pvnc.exe` starten, ein Doppelklick genügt.
+All versions are listed under [Releases](../../releases). Unpack and start `pvnc` or `pvnc.exe`; a double-click is enough.
 
-> **macOS:** Das Programm ist noch nicht von Apple signiert. Öffne es beim ersten Mal per Rechtsklick > Öffnen, oder führe im Terminal `xattr -d com.apple.quarantine pvnc` aus. Der Host braucht die Berechtigungen **Bildschirmaufnahme** und **Bedienungshilfen** (Systemeinstellungen > Datenschutz & Sicherheit).
+> **macOS:** The app is not signed by Apple yet. Open it the first time with right-click > Open, or run `xattr -d com.apple.quarantine pvnc` in Terminal. The host needs the **Screen Recording** and **Accessibility** permissions (System Settings > Privacy & Security).
 
-> **Linux mit Wayland:** Beim Start des Hosts fragt der Desktop einmal, ob der Bildschirm und die Eingabe freigegeben werden dürfen. Die Erlaubnis wird gespeichert.
+> **Linux with Wayland:** When the host starts, the desktop asks once whether the screen and input may be shared. The permission is remembered.
 
-> **Windows:** Beim ersten Start des Hosts fragt die Windows-Firewall nach. Für „Private Netzwerke“ erlauben. Fenster mit Administratorrechten nehmen Eingaben nur an, wenn auch pvnc als Administrator läuft.
+> **Windows:** The Windows firewall asks the first time the host starts. Allow it for "Private networks". Apps running with administrator rights only accept input if pvnc runs as administrator too.
 
-### Stand der Plattformen
+### Platform status
 
-| System | Steuern (Viewer) | Gesteuert werden (Host) |
+| System | Control others (viewer) | Be controlled (host) |
 |---|:---:|---|
-| macOS (Apple Silicon) | ✅ | ✅ ScreenCaptureKit + VideoToolbox (Hardware) |
+| macOS (Apple Silicon) | ✅ | ✅ ScreenCaptureKit + VideoToolbox (hardware) |
 | Windows 10/11 | ✅ | ✅ Desktop Duplication + OpenH264 |
 | Linux, X11 | ✅ | ✅ X11 (MIT-SHM) + OpenH264 |
-| Linux, Wayland | ✅ | ✅ Desktop-Portal + PipeWire (GNOME, KDE; bei wlroots nur Bild) |
+| Linux, Wayland | ✅ | ✅ Desktop portal + PipeWire (GNOME, KDE; view only on wlroots) |
 
-## In einer Minute verbunden
+## Connected in a minute
 
-**1. Auf beiden Rechnern `pvnc` per Doppelklick starten.** Es öffnet sich das Startfenster. Auf dem Rechner, der gesteuert werden soll, auf **Freigabe starten** klicken.
+**1. Start `pvnc` on both computers with a double-click.** The start window opens. On the computer you want to control, click **Freigabe starten** (start sharing).
 
-**2. Auf deinem Rechner:** Das Fenster listet alle PVNC-Rechner im Netz (**Netzwerk scannen** sucht erneut). Beim gewünschten Gerät auf **Verbinden** klicken, oder die IP-Adresse von Hand eintragen.
+**2. On your computer:** The window lists every PVNC computer on the network (**Netzwerk scannen** scans again). Click **Verbinden** (connect) next to the computer you want, or enter its IP address by hand.
 
-<p align="center"><img src="docs/img/start.png" alt="Startfenster: gefundener Rechner Büro-PC, Netzwerk-Scan, Verbinden per IP-Adresse, Freigabe und Tastatur" width="460"></p>
+<p align="center"><img src="docs/img/start.png" alt="Start window: the computer Büro-PC was found, with network scan, connect by IP address, sharing and keyboard settings" width="460"></p>
 
-**3. Anmelden.** Gib Benutzername und Passwort ein, mit denen du dich am anderen Rechner anmeldest (Windows-, Mac- oder Linux-Konto). Mit **Angemeldet bleiben** verbindet sich dein Gerät künftig ohne Nachfrage. Ohne Haken fragt PVNC bei jeder Verbindung erneut nach dem Passwort.
+**3. Log in.** Enter the user name and password you use to sign in on the other computer (its Windows, Mac or Linux account). Tick **Angemeldet bleiben** (stay logged in) and your device connects without asking from then on. Without it, PVNC asks for the password on every connection.
 
-<p align="center"><img src="docs/img/login.png" alt="Anmeldedialog: Benutzername, Passwort und Kästchen „Angemeldet bleiben“ für den Rechner Büro-PC" width="460"></p>
+<p align="center"><img src="docs/img/login.png" alt="Login dialog for the computer Büro-PC: user name, password and a stay-logged-in checkbox" width="460"></p>
 
-**4. Loslegen.** Das Fenster mit dem entfernten Bildschirm öffnet sich, Maus und Tastatur funktionieren sofort.
+**4. Go.** The window with the remote screen opens; mouse and keyboard work right away.
 
-**Andere Netze (VLANs):** Unter *Weitere Netze scannen* lassen sich Netze hinter dem Router eintragen, z. B. `192.168.20.0/24`. Dafür muss die Firewall zwischen den Netzen UDP 47500 und 47501 sowie TCP 47500 (für die Anmeldung) erlauben.
+**Other networks (VLANs):** Under *Weitere Netze scannen* (scan other networks) you can add networks behind the router, e.g. `192.168.20.0/24`. The firewall between the networks must allow UDP 47500 and 47501 as well as TCP 47500 (for logging in).
+
+> The app's interface is currently in German. The labels above are given with their English meaning.
 
 <details>
-<summary><b>Lieber per Kommandozeile?</b></summary>
+<summary><b>Prefer the command line?</b></summary>
 
 ```sh
-# Rechner, der gesteuert werden soll
-pvnc host                         # freigeben; Anmeldung mit einem Konto dieses Rechners
+# Computer to be controlled
+pvnc host                              # share; log in with an account of this computer
 
-# Dein Rechner
-pvnc discover                     # PVNC-Rechner im Netz anzeigen
-pvnc login "Mac mini" -u anna --keep   # anmelden und angemeldet bleiben (Name oder IP)
-pvnc view "Mac mini"              # Fenster öffnen und steuern (fragt sonst nach dem Passwort)
+# Your computer
+pvnc discover                          # list PVNC computers on the network
+pvnc login "Mac mini" -u anna --keep   # log in and stay logged in (name or IP)
+pvnc view "Mac mini"                   # open the window and take control (asks for the password otherwise)
 ```
 
-| Befehl | Zweck |
+| Command | Purpose |
 |---|---|
-| `pvnc host --fps 60 --bitrate 20` | Bildrate und Bitrate (Mbit/s) des Hosts |
-| `pvnc host --bench 30` | Test-Stream statt Bildschirm, um das Netz zu messen |
-| `pvnc connect "Mac mini"` | Verbindung ohne Fenster: zeigt fps, Datenrate, Umlaufzeit, Verluste |
-| `pvnc devices` / `pvnc forget "Name"` | bekannte Geräte anzeigen oder vergessen |
-| `pvnc id` | eigenen Namen und Fingerprint anzeigen |
+| `pvnc host --fps 60 --bitrate 20` | Host frame rate and bitrate (Mbit/s) |
+| `pvnc host --bench 30` | Send a test stream instead of the screen to measure the network |
+| `pvnc connect "Mac mini"` | Connect without a window: shows fps, data rate, round-trip time, loss |
+| `pvnc devices` / `pvnc forget "Name"` | List known devices or forget one |
+| `pvnc id` | Show this device's name and fingerprint |
 
 </details>
 
-## Tastatur
+## Keyboard
 
-Standard ist der **Zeichen-Modus**: Was du tippst, kommt als Zeichen an. Es zählt das Tastaturlayout des Rechners, an dem du sitzt, also zum Beispiel QWERTZ mit ä, ö, ü, ß und @ über AltGr, egal welches Layout der andere Rechner eingestellt hat. Tastenkürzel (Strg, Cmd oder Win plus Taste) und Sondertasten (Enter, Pfeile, F-Tasten) gehen als Tastenposition.
+The default is **text mode**: what you type arrives as characters. The layout of the computer you sit at counts, for example QWERTZ with ä, ö, ü, ß and @ on AltGr, whatever layout the other computer uses. Shortcuts (Ctrl, Cmd or Win plus a key) and special keys (Enter, arrows, F keys) are sent as key positions.
 
-Für Spiele, oder wenn beide Seiten dasselbe Layout haben, gibt es den Modus **Tastenpositionen**. Dann entscheidet das Layout des Hosts. Umschalten im Startfenster unter *Tastatur* oder mit `pvnc view --keyboard scancode "Name"` bzw. `--keyboard text`. Die Wahl wird gespeichert.
+For games, or when both sides use the same layout, there is **key position** mode. Then the host's layout decides. Switch it in the start window under *Tastatur* (keyboard) or with `pvnc view --keyboard scancode "Name"` or `--keyboard text`. The choice is remembered.
 
-## Sicherheit
+## Security
 
-- **WireGuard** (Noise IK, Curve25519, ChaCha20-Poly1305) über Mullvads [GotaTun](https://github.com/mullvad/gotatun), direkt im Programm.
-- **Anmeldung mit dem Benutzerkonto des Hosts:** Der Host prüft Benutzername und Passwort beim Betriebssystem (Windows `LogonUser`, macOS und Linux PAM). PVNC speichert keine Passwörter.
-- **Das Passwort verlässt dein Gerät nur verschlüsselt,** und zwar für den öffentlichen Schlüssel des Hosts (X25519 + ChaCha20-Poly1305). Nur der echte Host kann es lesen. Kennt der Viewer den Host schon und dessen Schlüssel hat sich geändert, sendet er das Passwort gar nicht erst. Bei der allerersten Anmeldung zeigt das Startfenster den Fingerprint des Hosts (wie bei SSH).
-- **Schutz vor Raten:** Nach jedem falschen Passwort wartet der Host 2 Sekunden. Nach 5 Fehlversuchen ist die Adresse für 10 Minuten gesperrt.
-- **Angemeldet bleiben:** Mit Haken merkt sich der Host den Schlüssel deines Geräts. Ohne Haken gilt die Anmeldung nur für die nächste Sitzung und wird danach verworfen (auch nach 2 Minuten, wenn keine Sitzung folgt).
-- **Nur angemeldete Geräte** kommen durch. Fremde Handshakes verwirft der Endpunkt, bevor er Zustand anlegt.
-- Die Suche (mDNS/Bonjour und der Netzwerk-Scan über UDP 47501) verrät nur Name, Port und öffentlichen Schlüssel. Scan-Anfragen beantwortet der Host nur aus privaten Netzen.
-- **Ports:** UDP 47500 für Sitzungen, UDP 47501 für den Netzwerk-Scan, TCP 47500 für die Anmeldung. Im LAN ist keine Router-Einstellung nötig. Beim ersten Start fragt eventuell die Firewall.
-- Schlüssel und bekannte Geräte liegen nur für deinen Benutzer lesbar unter `~/Library/Application Support/de.pvnc.pvnc/` (macOS), `%APPDATA%\pvnc\pvnc\config\` (Windows) bzw. `~/.config/pvnc/` (Linux).
+- **WireGuard** (Noise IK, Curve25519, ChaCha20-Poly1305) via Mullvad's [GotaTun](https://github.com/mullvad/gotatun), built into the program.
+- **Login with the host's user account:** The host checks user name and password with its operating system (Windows `LogonUser`, PAM on macOS and Linux). PVNC stores no passwords.
+- **The password only leaves your device encrypted,** to the host's public key (X25519 + ChaCha20-Poly1305), so only the real host can read it. If the viewer already knows the host and its key has changed, it does not send the password at all. On the very first login the start window shows the host's fingerprint (like SSH).
+- **Protection against guessing:** The host waits 2 seconds after every wrong password. After 5 failed attempts the address is locked out for 10 minutes.
+- **Stay logged in:** When ticked, the host remembers your device's key. Otherwise the login lasts for the next session only and is discarded afterwards (also after 2 minutes if no session follows).
+- **Only logged-in devices** get through. The endpoint drops unknown handshakes before it creates any state.
+- Discovery (mDNS/Bonjour and the network scan on UDP 47501) only reveals name, port and public key. The host answers scan requests from private networks only.
+- **Ports:** UDP 47500 for sessions, UDP 47501 for the network scan, TCP 47500 for logging in. No router configuration is needed on the LAN. The firewall may ask on first start.
+- Keys and known devices are stored readable only by your user in `~/Library/Application Support/de.pvnc.pvnc/` (macOS), `%APPDATA%\pvnc\pvnc\config\` (Windows) or `~/.config/pvnc/` (Linux).
 
-## Selbst bauen
+## Building from source
 
-Voraussetzung: [Rust](https://rustup.rs) 1.95 oder neuer, unter Linux zusätzlich ein C++-Compiler, clang und die PipeWire-Header (Debian/Ubuntu: `sudo apt install build-essential clang libpipewire-0.3-dev`).
+Requirements: [Rust](https://rustup.rs) 1.95 or newer; on Linux also a C++ compiler, clang and the PipeWire headers (Debian/Ubuntu: `sudo apt install build-essential clang libpipewire-0.3-dev`).
 
 ```sh
 git clone https://github.com/Seppel4201/pvnc
 cd pvnc
-cargo build --release      # Ergebnis: target/release/pvnc
+cargo build --release      # result: target/release/pvnc
 ```
 
-Aufbau des Codes (Details in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md)):
+Code layout (details in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md), German):
 
-| Crate | Aufgabe |
+| Crate | Purpose |
 |---|---|
-| `pvnc-proto` | Nachrichten, Eingabe-Events, Video-Fragmentierung und verlusttolerante Reassemblierung |
-| `pvnc-net` | verschlüsselter UDP-Endpunkt auf Basis von WireGuard |
-| `pvnc-pair` | verschlüsselte Anmeldung und Liste vertrauter Geräte |
-| `pvnc-auth` | Passwortprüfung beim Betriebssystem (Windows, PAM) |
-| `pvnc-discovery` | LAN-Suche per mDNS und Netzwerk-Scan |
-| `pvnc-media` | Bildschirmaufnahme, Encoding, Eingabe, Videoanzeige je Betriebssystem |
-| `pvnc-viewer` | Viewer-Fenster: Anzeige und Erfassung von Maus und Tastatur |
-| `pvnc-cli` | `pvnc`: Host und Viewer in einem Programm |
+| `pvnc-proto` | Messages, input events, video fragmentation and loss-tolerant reassembly |
+| `pvnc-net` | Encrypted UDP endpoint based on WireGuard |
+| `pvnc-pair` | Encrypted login and the list of trusted devices |
+| `pvnc-auth` | Password check against the operating system (Windows, PAM) |
+| `pvnc-discovery` | LAN discovery via mDNS and network scan |
+| `pvnc-media` | Screen capture, encoding, input and video display per operating system |
+| `pvnc-viewer` | Viewer window: display and capture of mouse and keyboard |
+| `pvnc-cli` | `pvnc`: host and viewer in one program |
 
-Beiträge sind willkommen. Fehler und Wünsche bitte als [Issue](../../issues) melden.
+Contributions are welcome. Please report bugs and requests as an [issue](../../issues).
 
-## English
+## License
 
-**PVNC** is a fast, secure remote desktop for macOS, Windows and Linux on your local network. It streams the screen as low-latency H.264 video over UDP, encrypted with WireGuard built into the program. There is one standalone binary per system: no port forwarding, no server, no account, no subscription.
+PVNC is licensed under the [GNU General Public License v3.0 or later](LICENSE). You may use, modify and share it freely. Distributed versions, modified or not, must also be open source under the GPL.
 
-Download the [latest release](../../releases/latest) and double-click `pvnc`: a window lists every PVNC computer on the network (a scan button and manual IP entry are there too, and other VLANs can be added). Click *Start sharing* on the computer to be controlled and *Connect* on yours. Log in with the user name and password of the other computer's own account (Windows, macOS or Linux). Tick *Stay logged in* to connect without asking next time; otherwise PVNC asks for the password on every connection. The password is encrypted to the host's key and checked by its operating system; PVNC stores no passwords. The keyboard defaults to text mode, so your local layout (QWERTZ, AZERTY, …) is what arrives on the other side. Licensed under GPL-3.0-or-later.
-
-## Lizenz
-
-PVNC steht unter der [GNU General Public License v3.0 oder später](LICENSE). Du darfst es frei nutzen, verändern und weitergeben. Weitergegebene, auch veränderte Versionen müssen ebenfalls unter der GPL quelloffen sein.
-
-Eingebaute Bibliotheken: unter anderem [GotaTun](https://github.com/mullvad/gotatun) (WireGuard, BSD-3-Clause), [OpenH264](https://github.com/cisco/openh264) (BSD-2-Clause) sowie Rust-Crates unter MIT, Apache-2.0 und verwandten Lizenzen.
+Bundled libraries include [GotaTun](https://github.com/mullvad/gotatun) (WireGuard, BSD-3-Clause), [OpenH264](https://github.com/cisco/openh264) (BSD-2-Clause) and Rust crates under MIT, Apache-2.0 and related licenses.
