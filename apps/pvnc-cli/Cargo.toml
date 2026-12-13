@@ -15,6 +15,7 @@ pvnc-proto.workspace = true
 pvnc-net.workspace = true
 pvnc-pair.workspace = true
 pvnc-auth.workspace = true
+pvnc-update.workspace = true
 rpassword = "7"
 pvnc-discovery.workspace = true
 pvnc-media.workspace = true

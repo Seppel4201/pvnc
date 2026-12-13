@@ -460,13 +460,17 @@ mod tests {
         assert_eq!(from, host_pub);
         assert_eq!(&data[..], &big[..]);
 
-        // Many datagrams in a row arrive intact and in order on loopback.
-        for i in 0u32..500 {
-            viewer.send(&host_pub, &i.to_be_bytes()).await.unwrap();
-        }
-        for i in 0u32..500 {
-            let (_, d) = recv_data(&mut host_rx).await;
-            assert_eq!(&d[..], &i.to_be_bytes());
+        // Many datagrams in a row arrive intact and in order on loopback. Sent in
+        // bursts of 25: 500 at once can overflow the socket buffer on a busy CI
+        // runner, and UDP may then drop some, which is not what this checks.
+        for burst in (0u32..500).collect::<Vec<_>>().chunks(25) {
+            for i in burst {
+                viewer.send(&host_pub, &i.to_be_bytes()).await.unwrap();
+            }
+            for i in burst {
+                let (_, d) = recv_data(&mut host_rx).await;
+                assert_eq!(&d[..], &i.to_be_bytes());
+            }
         }
     }
 

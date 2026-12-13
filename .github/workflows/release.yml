@@ -23,7 +23,8 @@ jobs:
           - os: macos-latest
             asset: pvnc-macos-arm64
             bin: pvnc
-          - os: ubuntu-22.04 # older glibc: runs on more distributions
+          # The PipeWire bindings need PipeWire 1.0 headers; 22.04 only has 0.3.48.
+          - os: ubuntu-24.04
             asset: pvnc-linux-x64
             bin: pvnc
     runs-on: ${{ matrix.os }}
@@ -34,6 +35,15 @@ jobs:
       - name: Linux-Bibliotheken (PipeWire für Wayland)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev
+      # Self-updates fetch release "v<version>", so the tag must match the program.
+      - name: Tag matches version
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME passt nicht zur Version $v in Cargo.toml"
+            exit 1
+          fi
       - run: cargo test --all
       - run: cargo build --release --locked
       - name: Package
@@ -44,15 +54,20 @@ jobs:
           cd dist
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z a ../${{ matrix.asset }}.zip *
+            cp ${{ matrix.bin }} ../${{ matrix.asset }}.exe
           elif [ "$RUNNER_OS" = "Linux" ]; then
             tar czf ../${{ matrix.asset }}.tar.gz *
+            cp ${{ matrix.bin }} ../${{ matrix.asset }}
           else
             zip -9 ../${{ matrix.asset }}.zip *
+            cp ${{ matrix.bin }} ../${{ matrix.asset }}
           fi
+      # Archives for manual download; the bare program file for the installers and
+      # the self-update.
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}.*
+          path: ${{ matrix.asset }}*
 
   publish:
     needs: build
@@ -61,9 +76,34 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      # Self-updates install a program file only with a valid signature over
+      # "pvnc-release-v1\n<tag>\n<asset>\n<sha256>\n" (see crates/pvnc-update).
+      - name: Sign program files
+        env:
+          SIGNING_KEY: ${{ secrets.PVNC_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::Secret PVNC_SIGNING_KEY fehlt: ohne Signatur gibt es keine Selbst-Updates."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > key.pem
+          # Must be the key whose public half the program has built in.
+          pub=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | od -An -tx1 -v | tr -d ' \n')
+          if [ "$pub" != 7f4d7fa97202b9d8fbe0a135b76a97ff90482c0f87e28d789cc973402faa6ccf ]; then
+            echo "::error::PVNC_SIGNING_KEY passt nicht zum eingebauten Schlüssel"
+            exit 1
+          fi
+          for asset in pvnc-windows-x64.exe pvnc-macos-arm64 pvnc-linux-x64; do
+            sha=$(sha256sum "$asset" | cut -d' ' -f1)
+            printf 'pvnc-release-v1\n%s\n%s\n%s\n' "$GITHUB_REF_NAME" "$asset" "$sha" > msg
+            openssl pkeyutl -sign -inkey key.pem -rawin -in msg -out "$asset.sig"
+          done
+          rm -f key.pem msg
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" pvnc-*.zip pvnc-*.tar.gz \
+            pvnc-windows-x64.exe pvnc-macos-arm64 pvnc-linux-x64 pvnc-*.sig \
             --repo "$GITHUB_REPOSITORY" --title "PVNC $GITHUB_REF_NAME" --generate-notes

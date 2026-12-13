@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="#download">Download</a> ·
+  <a href="#install">Install</a> ·
   <a href="#connected-in-a-minute">Quick start</a> ·
   <a href="#security">Security</a> ·
   <a href="https://seppel4201.github.io/pvnc/">Website</a>
@@ -49,17 +49,47 @@ Classic VNC sends image tiles over TCP. Motion stutters, and one lost packet hol
 | Encryption | depends on server and settings | WireGuard, always on |
 | Setup | IP address, port, separate VNC password | automatic discovery, log in with the existing user account |
 
-## Download
+## Install
+
+Paste one line and press Enter. It downloads the latest version, adds PVNC to the start menu (or Applications) and starts it. Run it again at any time to update.
+
+**Windows** (in PowerShell):
+
+```powershell
+irm https://seppel4201.github.io/pvnc/install.ps1 | iex
+```
+
+**macOS and Linux** (in Terminal):
+
+```sh
+curl -fsSL https://seppel4201.github.io/pvnc/install.sh | sh
+```
+
+**For a computer you want to control** (it shares itself after every login):
+
+```powershell
+$env:PVNC_SHARE=1; irm https://seppel4201.github.io/pvnc/install.ps1 | iex
+```
+
+```sh
+curl -fsSL https://seppel4201.github.io/pvnc/install.sh | sh -s -- --share
+```
+
+You don't have to look these up: the start window shows the right line for each system under *PVNC auf einem anderen Rechner installieren* (install PVNC on another computer), with a copy button.
+
+**Updates follow you.** When you connect with a newer PVNC, the computer you control updates itself to exactly your version. It only installs files that were built and signed by this repository's release workflow (Ed25519 signature over version, system and SHA-256; see [`crates/pvnc-update`](crates/pvnc-update/src/lib.rs)), never an older version. Turn it off with `"no_auto_update": true` in `settings.json`.
+
+### Manual download
 
 | System | File | Note |
 |---|---|---|
 | **Windows** 10/11 (64-bit) | [`pvnc-windows-x64.zip`](../../releases/latest/download/pvnc-windows-x64.zip) | Single exe, no installation |
 | **macOS** (Apple Silicon) | [`pvnc-macos-arm64.zip`](../../releases/latest/download/pvnc-macos-arm64.zip) | First start: right-click > Open |
-| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | X11 and Wayland, needs PipeWire (included in current distributions) |
+| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | X11 and Wayland. Ubuntu 24.04, Debian 13, Fedora 40 or newer (needs PipeWire) |
 
-All versions are listed under [Releases](../../releases). Unpack and start `pvnc` or `pvnc.exe`; a double-click is enough.
+All versions are listed under [Releases](../../releases). Unpack and start `pvnc` or `pvnc.exe`; a double-click is enough. No installation is needed.
 
-> **macOS:** The app is not signed by Apple yet. Open it the first time with right-click > Open, or run `xattr -d com.apple.quarantine pvnc` in Terminal. The host needs the **Screen Recording** and **Accessibility** permissions (System Settings > Privacy & Security).
+> **macOS:** The app is not signed by Apple yet. A manual download has to be opened the first time with right-click > Open, or run `xattr -d com.apple.quarantine pvnc` in Terminal (the install line above does this for you). The host needs the **Screen Recording** and **Accessibility** permissions (System Settings > Privacy & Security). Because the app is not signed by Apple, macOS may ask for these permissions again after an update.
 
 > **Linux with Wayland:** When the host starts, the desktop asks once whether the screen and input may be shared. The permission is remembered.
 

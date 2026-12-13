@@ -38,6 +38,9 @@ pub struct Settings {
     pub keyboard: Keyboard,
     /// Extra networks for the scan (other VLANs), e.g. "192.168.20.0/24".
     pub scan_nets: Vec<String>,
+    /// Host: do not follow the version of a newer viewer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_auto_update: bool,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -72,6 +75,7 @@ mod tests {
         Settings {
             keyboard: Keyboard::Scancode,
             scan_nets: vec!["192.168.20.0/24".into()],
+            ..Default::default()
         }
         .save(&dir)
         .unwrap();

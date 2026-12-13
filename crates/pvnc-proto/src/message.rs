@@ -56,6 +56,16 @@ pub enum Control {
     SessionError {
         message: String,
     },
+    // New variants only at the end: older programs then just ignore them.
+    /// Viewer -> host, after the stream started: the viewer's program version.
+    /// A host with auto-update follows a newer viewer.
+    Version {
+        version: String,
+    },
+    /// Host -> viewer: the host installs `version` and restarts; connect again shortly.
+    Updating {
+        version: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +129,14 @@ fn encode_serde<T: Serialize>(kind: Kind, value: &T) -> Bytes {
 mod tests {
     use super::*;
 
+    /// Variants added later keep the indices of the older ones, so old and new
+    /// programs still understand each other's existing messages.
+    #[test]
+    fn older_variants_keep_their_encoding() {
+        let bye = Datagram::Control(Control::Bye).encode();
+        assert_eq!(&bye[1..], &[7]);
+    }
+
     #[test]
     fn control_roundtrip() {
         let msgs = [
@@ -138,6 +156,12 @@ mod tests {
             },
             Control::Clipboard {
                 text: "Grüße".into(),
+            },
+            Control::Version {
+                version: "0.2.0".into(),
+            },
+            Control::Updating {
+                version: "0.2.0".into(),
             },
         ];
         for m in msgs {

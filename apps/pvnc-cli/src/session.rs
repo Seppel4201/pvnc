@@ -225,6 +225,12 @@ async fn run_session(
         };
     }
 
+    // Tell the host our version: a host with auto-update follows a newer viewer.
+    let version = Datagram::Control(Control::Version {
+        version: pvnc_update::current_version().to_owned(),
+    });
+    send(version.clone()).await?;
+
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c(), if headless => break,
@@ -238,6 +244,9 @@ async fn run_session(
             }
             _ = ping.tick() => {
                 ping_id += 1;
+                if ping_id == 4 {
+                    send(version.clone()).await?; // in case the first one got lost
+                }
                 send(Datagram::Control(Control::Ping { id: ping_id, sent_us: start.elapsed().as_micros() as u64 })).await?;
                 if last_rx.elapsed() > Duration::from_secs(3) {
                     bail!("Verbindung verloren");
@@ -274,6 +283,12 @@ async fn run_session(
                         rtts.push((start.elapsed().as_micros() as u64).saturating_sub(sent_us) as f64 / 1000.0);
                     }
                     Ok(Datagram::Control(Control::Clipboard { .. })) => {} // later
+                    Ok(Datagram::Control(Control::Updating { version })) => {
+                        bail!(
+                            "Der Host aktualisiert sich auf Version {version} und startet neu. \
+                             Bitte in einer Minute neu verbinden."
+                        );
+                    }
                     _ => {}
                 }
             }
