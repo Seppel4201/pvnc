@@ -327,13 +327,25 @@ fn start_presenter(
     redraw: Arc<AtomicBool>,
 ) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
-    let mut decoder = Decoder::new(video.0, video.1)?;
     // The surface must be created on the main thread: Windows (winit) refuses to hand out
     // the window handle anywhere else. The finished renderer then moves to its own thread.
     let mut renderer = gpu::Renderer::new(window.clone()).context("Grafikausgabe")?;
+    // The decoder is created on the presenter thread so that it gets its own COM (MTA)
+    // apartment; the main thread is an STA on Windows. Its result is reported back.
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
     std::thread::Builder::new()
         .name("pvnc-present".into())
         .spawn(move || {
+            let mut decoder = match Decoder::new(video.0, video.1) {
+                Ok(d) => {
+                    let _ = ready_tx.send(Ok(()));
+                    d
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e.context("Video-Decoder")));
+                    return;
+                }
+            };
             let mut ok = true;
             loop {
                 match frames.recv_timeout(Duration::from_millis(30)) {
@@ -365,5 +377,5 @@ fn start_presenter(
                 }
             }
         })?;
-    Ok(())
+    ready_rx.recv().context("Videoausgabe-Thread beendet")?
 }
