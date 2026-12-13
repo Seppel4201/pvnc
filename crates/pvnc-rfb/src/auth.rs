@@ -73,7 +73,7 @@ pub fn session_key(shared: &BigUint, key_len: usize) -> [u8; 16] {
 /// AES-128 in ECB mode over a whole number of blocks, as the protocol uses it.
 pub fn encrypt(key: &[u8; 16], data: &mut [u8]) {
     let cipher = Aes128::new(GenericArray::from_slice(key));
-    for chunk in data.chunks_exact_mut(16) {
+    for chunk in data.as_chunks_mut::<16>().0 {
         cipher.encrypt_block(GenericArray::from_mut_slice(chunk));
     }
 }
@@ -144,7 +144,7 @@ pub(crate) mod server {
             let key = session_key(&shared, len);
             let cipher = Aes128::new(GenericArray::from_slice(&key));
             let mut block = answer[..2 * FIELD].to_vec();
-            for chunk in block.chunks_exact_mut(16) {
+            for chunk in block.as_chunks_mut::<16>().0 {
                 cipher.decrypt_block(GenericArray::from_mut_slice(chunk));
             }
             let field = |b: &[u8]| {

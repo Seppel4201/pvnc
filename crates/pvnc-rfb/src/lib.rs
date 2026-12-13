@@ -146,8 +146,8 @@ impl Framebuffer {
     fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, p: [u8; 4]) {
         for row in y..y + h {
             let start = (row * self.width + x) * 4;
-            for px in self.data[start..start + w * 4].chunks_exact_mut(4) {
-                px.copy_from_slice(&p);
+            for px in self.data[start..start + w * 4].as_chunks_mut::<4>().0 {
+                *px = p;
             }
         }
     }
@@ -512,7 +512,7 @@ impl Connection {
                 let mut row = vec![0u8; w * 4];
                 for line in y..y + h {
                     self.reader.read_exact(&mut row)?;
-                    for (i, px) in row.chunks_exact(4).enumerate() {
+                    for (i, px) in row.as_chunks::<4>().0.iter().enumerate() {
                         self.fb.put(x + i, line, [px[0], px[1], px[2], 255]);
                     }
                 }
