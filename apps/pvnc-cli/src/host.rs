@@ -52,9 +52,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     if opts.bench_mbit.is_none() {
         check_permissions();
     }
-    if opts.pair {
-        start_pairing(&ctx, bind.ip(), port, my_key).await?;
-    }
+    start_pairing(&ctx, bind.ip(), port, my_key, opts.pair).await?;
 
     let mut session: Option<Session> = None;
     let mut last_failure: Option<(PeerKey, Instant, String)> = None;
@@ -180,32 +178,97 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     }
 }
 
-async fn start_pairing(ctx: &Ctx, ip: IpAddr, port: u16, my_key: PeerKey) -> Result<()> {
-    let code = PairingCode::generate();
+/// Line the start window recognises as a pairing request (fields separated by tabs).
+pub const REQUEST_TAG: &str = "@@PVNC-ANFRAGE@@";
+/// Line that tells the start window the request is over (answered or timed out).
+pub const REQUEST_DONE_TAG: &str = "@@PVNC-ANFRAGE-ENDE@@";
+
+/// Pairing is always possible by confirmation at this computer; with `--pair` also by
+/// a 6-digit code for 5 minutes (when nobody is at the host to confirm).
+async fn start_pairing(
+    ctx: &Ctx,
+    ip: IpAddr,
+    port: u16,
+    my_key: PeerKey,
+    with_code: bool,
+) -> Result<()> {
     let listener = TcpListener::bind(SocketAddr::new(ip, port)).await?;
-    println!("\nKopplungscode: {code}   (gültig 5 Minuten)\n");
+    let window = with_code.then(|| {
+        let code = PairingCode::generate();
+        println!("\nKopplungscode: {code}   (gültig 5 Minuten)\n");
+        pvnc_pair::CodeWindow {
+            code,
+            until: std::time::Instant::now() + Duration::from_secs(300),
+        }
+    });
+    println!("Neue Geräte können sich verbinden, sobald du die Anfrage hier bestätigst.");
+    let answers = stdin_lines();
     let trust = ctx.trust.clone();
     let name = ctx.name.clone();
     tokio::spawn(async move {
-        let res = tokio::time::timeout(
-            Duration::from_secs(300),
-            pvnc_pair::serve_pairing(&listener, &code, &my_key, &name),
-        )
-        .await;
-        match res {
-            Ok(Ok(dev)) => {
-                let mut t = TrustedDevice::new(&dev.name, &dev.key);
-                t.last_addr = Some(dev.addr.ip().to_string());
-                match trust.add(t) {
-                    Ok(()) => println!("Gekoppelt mit „{}“ ({})", dev.name, fingerprint(&dev.key)),
-                    Err(e) => eprintln!("Speichern fehlgeschlagen: {e:#}"),
-                }
+        let decide = |req: pvnc_pair::Request| {
+            let answers = answers.clone();
+            async move { ask_user(&req, &answers).await }
+        };
+        let paired = |dev: pvnc_pair::PairingOutcome| {
+            let mut t = TrustedDevice::new(&dev.name, &dev.key);
+            t.last_addr = Some(dev.addr.ip().to_string());
+            match trust.add(t) {
+                Ok(()) => println!("Gekoppelt mit „{}“ ({})", dev.name, fingerprint(&dev.key)),
+                Err(e) => eprintln!("Speichern fehlgeschlagen: {e:#}"),
             }
-            Ok(Err(e)) => eprintln!("Kopplung fehlgeschlagen: {e:#}"),
-            Err(_) => println!("Kopplungsfenster abgelaufen."),
+        };
+        if let Err(e) = pvnc_pair::serve_host(listener, my_key, name, window, decide, paired).await
+        {
+            eprintln!("Kopplung nicht mehr möglich: {e:#}");
         }
     });
     Ok(())
+}
+
+type Answers = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>>;
+
+/// Lines typed at the host (or sent by the start window), read on a plain thread.
+fn stdin_lines() -> Answers {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Arc::new(tokio::sync::Mutex::new(rx))
+}
+
+async fn ask_user(req: &pvnc_pair::Request, answers: &Answers) -> bool {
+    let mut rx = answers.lock().await;
+    while rx.try_recv().is_ok() {} // drop anything typed before the question
+    println!(
+        "{REQUEST_TAG}\t{}\t{}\t{}\t{}",
+        req.name,
+        req.code,
+        fingerprint(&req.key),
+        req.addr.ip()
+    );
+    println!(
+        "\nVerbindungsanfrage von „{}“ ({}, {}).\nAuf dem anderen Gerät muss der Code {} stehen.\nErlauben? [j/N]",
+        req.name,
+        req.addr.ip(),
+        fingerprint(&req.key),
+        req.code
+    );
+    let answer = tokio::time::timeout(pvnc_pair::DECISION_TIMEOUT, rx.recv()).await;
+    println!("{REQUEST_DONE_TAG}");
+    let yes = matches!(
+        answer,
+        Ok(Some(ref a)) if matches!(a.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes")
+    );
+    if !yes {
+        println!("Anfrage abgelehnt.");
+    }
+    yes
 }
 
 #[cfg(target_os = "macos")]

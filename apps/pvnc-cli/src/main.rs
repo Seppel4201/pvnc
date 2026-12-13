@@ -62,7 +62,10 @@ enum Cmd {
         seconds: u64,
     },
     /// Mit einem Host koppeln (Name aus `discover` oder IP[:Port])
-    Pair { host: String, code: String },
+    ///
+    /// Ohne Code: Anfrage, die am Host bestätigt wird (beide Geräte zeigen dieselbe Zahl).
+    /// Mit Code: der Code, den `pvnc host --pair` anzeigt.
+    Pair { host: String, code: Option<String> },
     /// Fenster öffnen und einen gekoppelten Host steuern
     View {
         host: String,
@@ -238,7 +241,13 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Pair { host, code } => pair(&ctx, &host, &code).await.map(drop),
+        Cmd::Pair {
+            host,
+            code: Some(code),
+        } => pair(&ctx, &host, &code).await.map(drop),
+        Cmd::Pair { host, code: None } => pair_confirm(&ctx, &host, confirm_in_terminal)
+            .await
+            .map(drop),
         Cmd::Connect { host, seconds } => session::measure(ctx, &host, seconds).await,
         Cmd::Devices => {
             for d in ctx.trust.list() {
@@ -287,6 +296,38 @@ pub async fn resolve(host: &str, expected_key: Option<PeerKey>) -> Result<Socket
 }
 
 /// Pair with `host` using the code shown there. Returns the host's name.
+/// Show the number and ask in the terminal whether the host shows the same one.
+pub async fn confirm_in_terminal(code: pvnc_pair::ConfirmCode, host: String) -> bool {
+    println!(
+        "\nAm Rechner „{host}“ erscheint jetzt eine Anfrage. Dort muss der Code {code} stehen.\n\
+         Bitte dort erlauben. Steht dort derselbe Code? [J/n]"
+    );
+    tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        !matches!(line.trim().to_lowercase().as_str(), "n" | "nein" | "no")
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Pair by confirmation: `on_code` shows the number and resolves to true once the
+/// person confirmed it matches the host's. Returns the host's name.
+pub async fn pair_confirm<F, Fut>(ctx: &Ctx, host: &str, on_code: F) -> Result<String>
+where
+    F: FnOnce(pvnc_pair::ConfirmCode, String) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let addr = resolve(host, None).await?;
+    let dev = pvnc_pair::pair_by_confirmation(addr, &ctx.identity.public_key(), &ctx.name, on_code)
+        .await?;
+    let mut t = TrustedDevice::new(&dev.name, &dev.key);
+    t.last_addr = Some(addr.to_string());
+    ctx.trust.add(t)?;
+    println!("Gekoppelt mit „{}“ ({}).", dev.name, fingerprint(&dev.key));
+    Ok(dev.name)
+}
+
 pub async fn pair(ctx: &Ctx, host: &str, code: &str) -> Result<String> {
     let code = PairingCode::parse(code)?;
     let addr = resolve(host, None).await?;

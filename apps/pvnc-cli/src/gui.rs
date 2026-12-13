@@ -34,6 +34,7 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             let mut app = app;
+            app.repaint = cc.egui_ctx.clone();
             app.start_scan(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
@@ -51,10 +52,20 @@ struct Entry {
     online: bool,
 }
 
+/// A pairing request shown by the host child process.
+#[derive(Clone)]
+struct HostRequest {
+    name: String,
+    code: String,
+    fingerprint: String,
+    addr: String,
+}
+
 /// Output of a child process, collected by a reader thread.
 #[derive(Default)]
 struct Output {
     lines: Vec<String>,
+    request: Option<HostRequest>,
 }
 
 struct Proc {
@@ -67,7 +78,8 @@ impl Proc {
     fn spawn(exe: &PathBuf, args: &[String], label: String, ctx: &egui::Context) -> Result<Self> {
         let mut cmd = Command::new(exe);
         cmd.args(args)
-            .stdin(Stdio::null())
+            // The host reads answers to pairing requests from stdin.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Plain text in the log, no ANSI colors.
@@ -93,6 +105,19 @@ impl Proc {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    fn request(&self) -> Option<HostRequest> {
+        self.out.lock().unwrap().request.clone()
+    }
+
+    fn answer(&mut self, yes: bool) {
+        use std::io::Write;
+        self.out.lock().unwrap().request = None;
+        if let Some(stdin) = self.child.stdin.as_mut() {
+            let _ = writeln!(stdin, "{}", if yes { "j" } else { "n" });
+            let _ = stdin.flush();
+        }
+    }
+
     fn last_lines(&self, n: usize) -> Vec<String> {
         let out = self.out.lock().unwrap();
         out.lines[out.lines.len().saturating_sub(n)..].to_vec()
@@ -107,6 +132,26 @@ fn collect(stream: impl Read + Send + 'static, out: Arc<Mutex<Output>>, ctx: egu
                 continue;
             }
             let mut o = out.lock().unwrap();
+            if let Some(rest) = line.strip_prefix(crate::host::REQUEST_TAG) {
+                let f: Vec<&str> = rest.trim_start_matches('\t').split('\t').collect();
+                if let [name, code, fingerprint, addr] = f[..] {
+                    o.request = Some(HostRequest {
+                        name: name.into(),
+                        code: code.into(),
+                        fingerprint: fingerprint.into(),
+                        addr: addr.into(),
+                    });
+                }
+                drop(o);
+                ctx.request_repaint();
+                continue;
+            }
+            if line.starts_with(crate::host::REQUEST_DONE_TAG) {
+                o.request = None;
+                drop(o);
+                ctx.request_repaint();
+                continue;
+            }
             o.lines.push(line);
             if o.lines.len() > 200 {
                 o.lines.remove(0);
@@ -126,16 +171,23 @@ fn strip_log_prefix(line: &str) -> String {
     line.to_owned()
 }
 
+/// Viewer side of pairing by confirmation.
 struct PairPrompt {
-    addr: String,
     label: String,
-    code: String,
-    busy: Option<Receiver<Result<String>>>,
+    /// Number and host name, once the exchange got that far.
+    code: Option<(String, String)>,
+    /// The person's answer to "same number on the other computer?".
+    answer: Option<tokio::sync::oneshot::Sender<bool>>,
+    confirmed: bool,
+    codes: Receiver<(String, String)>,
+    result: Receiver<Result<String>>,
     error: Option<String>,
 }
 
 struct App {
     rt: tokio::runtime::Runtime,
+    /// Set once the window exists; lets background tasks wake the UI.
+    repaint: egui::Context,
     ctx: Arc<Ctx>,
     exe: PathBuf,
     me: PeerKey,
@@ -157,6 +209,7 @@ impl App {
         let settings = Settings::load(&ctx.dir);
         Self {
             rt,
+            repaint: egui::Context::default(),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("pvnc")),
             me: ctx.identity.public_key(),
             ctx: Arc::new(ctx),
@@ -263,11 +316,29 @@ impl App {
     }
 
     fn ask_pairing(&mut self, addr: String, label: String) {
+        let (code_tx, codes) = std::sync::mpsc::channel();
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel::<bool>();
+        let (result_tx, result) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        let repaint = self.repaint.clone();
+        self.rt.spawn(async move {
+            let r2 = repaint.clone();
+            let res = crate::pair_confirm(&ctx, &addr, move |code, host| async move {
+                let _ = code_tx.send((code.to_string(), host));
+                r2.request_repaint();
+                answer_rx.await.unwrap_or(false)
+            })
+            .await;
+            let _ = result_tx.send(res);
+            repaint.request_repaint();
+        });
         self.pair = Some(PairPrompt {
-            addr,
             label,
-            code: String::new(),
-            busy: None,
+            code: None,
+            answer: Some(answer_tx),
+            confirmed: false,
+            codes,
+            result,
             error: None,
         });
     }
@@ -291,7 +362,7 @@ impl App {
             return;
         }
         let mut args = self.base_args();
-        args.extend(["host".into(), "--pair".into()]);
+        args.extend(["host".into()]);
         match Proc::spawn(&self.exe, &args, "Host".into(), ui_ctx) {
             Ok(p) => self.host = Some(p),
             Err(e) => self.message = Some(format!("Freigabe startet nicht: {e:#}")),
@@ -337,17 +408,14 @@ impl App {
             self.host = None;
         }
         let mut paired = None;
-        if let Some(p) = &mut self.pair
-            && let Some(rx) = &p.busy
-        {
-            match rx.try_recv() {
+        if let Some(p) = &mut self.pair {
+            if let Ok(c) = p.codes.try_recv() {
+                p.code = Some(c);
+            }
+            match p.result.try_recv() {
                 Ok(Ok(name)) => paired = Some(name),
-                Ok(Err(e)) => {
-                    p.error = Some(format!("{e:#}"));
-                    p.busy = None;
-                }
-                Err(TryRecvError::Disconnected) => p.busy = None,
-                Err(TryRecvError::Empty) => {}
+                Ok(Err(e)) => p.error = Some(format!("{e:#}")),
+                Err(_) => {}
             }
         }
         if let Some(name) = paired {
@@ -363,56 +431,113 @@ impl App {
     fn pair_dialog(&mut self, ui_ctx: &egui::Context) {
         let Some(p) = &mut self.pair else { return };
         let mut close = false;
-        let mut submit = false;
         egui::Modal::new(egui::Id::unique("pvnc-pair")).show(ui_ctx, |ui| {
-            ui.set_width(340.0);
-            ui.heading(format!("Mit „{}“ koppeln", p.label));
+            ui.set_width(360.0);
             ui.label(
-                "Auf dem anderen Rechner muss die Freigabe laufen. Gib den 6-stelligen \
-                 Code ein, der dort angezeigt wird.",
+                egui::RichText::new(format!("Mit „{}“ koppeln", p.label))
+                    .size(18.0)
+                    .strong(),
             );
             ui.add_space(8.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut p.code)
-                    .hint_text("123 456")
-                    .font(egui::TextStyle::Heading)
-                    .desired_width(160.0),
-            );
-            if p.busy.is_none() {
-                edit.request_focus();
-            }
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
             if let Some(e) = &p.error {
                 ui.colored_label(ui.visuals().error_fg_color, e);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if p.busy.is_some() {
-                    ui.spinner();
-                    ui.label("Kopple …");
-                } else if ui.button("Koppeln").clicked() {
-                    submit = true;
+                ui.add_space(8.0);
+                if ui.button("Schließen").clicked() {
+                    close = true;
                 }
+                return;
+            }
+            match &p.code {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Frage den anderen Rechner an …");
+                    });
+                }
+                Some((code, host)) => {
+                    ui.label(format!(
+                        "Auf „{host}“ erscheint jetzt eine Anfrage. Dort muss dieser Code stehen:"
+                    ));
+                    ui.add_space(6.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(code).size(34.0).strong().monospace());
+                    });
+                    ui.add_space(6.0);
+                    if p.confirmed {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Warte auf „Erlauben“ am anderen Rechner …");
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            if ui.button("Code stimmt überein").clicked() {
+                                if let Some(tx) = p.answer.take() {
+                                    let _ = tx.send(true);
+                                }
+                                p.confirmed = true;
+                            }
+                            if ui.button("Abweichend, abbrechen").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                }
+            }
+            if p.code.is_none() || p.confirmed {
+                ui.add_space(8.0);
                 if ui.button("Abbrechen").clicked() {
                     close = true;
                 }
+            }
+        });
+        if close {
+            if let Some(tx) = p.answer.take() {
+                let _ = tx.send(false);
+            }
+            self.pair = None;
+        }
+    }
+
+    /// The person at this computer decides about a pairing request.
+    fn host_request_dialog(&mut self, ui_ctx: &egui::Context) {
+        let Some(h) = &mut self.host else { return };
+        let Some(req) = h.request() else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("pvnc-request")).show(ui_ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(
+                egui::RichText::new("Verbindungsanfrage")
+                    .size(18.0)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            ui.label(format!(
+                "„{}“ ({}) möchte diesen Rechner sehen und steuern.",
+                req.name, req.addr
+            ));
+            ui.label(egui::RichText::new(format!("Gerät {}", req.fingerprint)).weak());
+            ui.add_space(6.0);
+            ui.label("Erlaube nur, wenn auf dem anderen Gerät derselbe Code steht:");
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new(&req.code)
+                        .size(34.0)
+                        .strong()
+                        .monospace(),
+                );
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Erlauben").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Ablehnen").clicked() {
+                    answer = Some(false);
+                }
             });
         });
-        if submit && p.busy.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (ctx, addr, code) = (self.ctx.clone(), p.addr.clone(), p.code.clone());
-            let repaint = ui_ctx.clone();
-            self.rt.spawn(async move {
-                let _ = tx.send(crate::pair(&ctx, &addr, &code).await);
-                repaint.request_repaint();
-            });
-            p.busy = Some(rx);
-            p.error = None;
-        }
-        if close {
-            self.pair = None;
+        if let Some(yes) = answer {
+            h.answer(yes);
         }
     }
 }
@@ -435,6 +560,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().show(ui, |ui| self.content(ui, &ui_ctx));
         });
         self.pair_dialog(&ui_ctx);
+        self.host_request_dialog(&ui_ctx);
     }
 }
 
@@ -497,7 +623,7 @@ impl App {
                     ui.label(egui::RichText::new(format!("{addr}  ·  {state}")).weak());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if e.paired { "Verbinden" } else { "Koppeln" };
+                    let label = "Verbinden";
                     if ui
                         .add_enabled(e.addr.is_some() || e.paired, egui::Button::new(label))
                         .clicked()
@@ -593,7 +719,7 @@ impl App {
                 self.toggle_host(ui_ctx);
             }
             if sharing {
-                ui.label("Andere Geräte können sich jetzt verbinden.");
+                ui.label("Neue Geräte fragen hier an, du bestätigst.");
             }
         });
         if let Some(h) = &self.host {

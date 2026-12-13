@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// Wrong codes tolerated before the host ends the pairing window.
 pub const MAX_ATTEMPTS: u32 = 3;
-const MAGIC: &[u8; 9] = b"PVNCPAIR\x01";
+pub(crate) const MAGIC: &[u8; 9] = b"PVNCPAIR\x01";
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_NAME: usize = 64;
 
@@ -85,7 +85,7 @@ fn open(cipher: &ChaCha20Poly1305, ct: &[u8]) -> Option<(PeerKey, String)> {
     Some((key, name))
 }
 
-fn truncate_name(name: &str) -> &str {
+pub(crate) fn truncate_name(name: &str) -> &str {
     let mut end = name.len().min(MAX_NAME);
     while !name.is_char_boundary(end) {
         end -= 1;
@@ -93,13 +93,13 @@ fn truncate_name(name: &str) -> &str {
     &name[..end]
 }
 
-async fn write_frame(s: &mut TcpStream, data: &[u8]) -> Result<()> {
+pub(crate) async fn write_frame(s: &mut TcpStream, data: &[u8]) -> Result<()> {
     s.write_u16(data.len() as u16).await?;
     s.write_all(data).await?;
     Ok(())
 }
 
-async fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
+pub(crate) async fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
     let len = s.read_u16().await? as usize;
     ensure!(len <= 1024, "frame too large");
     let mut buf = vec![0; len];
@@ -107,7 +107,7 @@ async fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-async fn step<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+pub(crate) async fn step<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(STEP_TIMEOUT, f)
         .await
         .context("Zeitüberschreitung beim Koppeln")?
@@ -124,7 +124,13 @@ pub async fn serve_pairing(
     let mut failures = 0;
     loop {
         let (mut stream, addr) = listener.accept().await?;
-        match step(host_exchange(&mut stream, code, host_key, host_name)).await {
+        let exchange = async {
+            let mut magic = [0u8; MAGIC.len()];
+            stream.read_exact(&mut magic).await?;
+            ensure!(&magic == MAGIC, "not a PVNC pairing request");
+            host_exchange(&mut stream, code, host_key, host_name).await
+        };
+        match step(exchange).await {
             Ok(Some((key, name))) => return Ok(PairingOutcome { name, key, addr }),
             Ok(None) => {
                 failures += 1;
@@ -138,17 +144,14 @@ pub async fn serve_pairing(
     }
 }
 
-/// Returns `Ok(None)` when the viewer used a wrong code.
-async fn host_exchange(
+/// Returns `Ok(None)` when the viewer used a wrong code. The magic bytes have been
+/// read already.
+pub(crate) async fn host_exchange(
     s: &mut TcpStream,
     code: &PairingCode,
     host_key: &PeerKey,
     host_name: &str,
 ) -> Result<Option<(PeerKey, String)>> {
-    let mut magic = [0u8; MAGIC.len()];
-    s.read_exact(&mut magic).await?;
-    ensure!(&magic == MAGIC, "not a PVNC pairing request");
-
     let (viewer_id, host_id) = spake_ids();
     let (state, msg) =
         Spake2::<Ed25519Group>::start_b(&Password::new(code.0.as_bytes()), &viewer_id, &host_id);

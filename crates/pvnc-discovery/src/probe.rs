@@ -119,8 +119,9 @@ fn targets(extra: &[Net]) -> Vec<Ipv4Addr> {
         }
         out.extend(subnet(v4.ip, v4.netmask));
     }
-    out.sort();
-    out.dedup();
+    // Keep the order (broadcast, extra networks, local subnets), drop duplicates.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|a| seen.insert(*a));
     out
 }
 
@@ -187,25 +188,34 @@ pub fn probe(wait: Duration, extra: &[Net]) -> Result<Vec<DiscoveredHost>> {
     let mut msg = [0u8; PROBE_LEN];
     msg[..MAGIC.len()].copy_from_slice(MAGIC);
     let targets = targets(extra);
-    let send_all = || {
-        for t in &targets {
-            let _ = sock.send_to(&msg, SocketAddrV4::new(*t, PROBE_PORT));
+    // Send from a second thread: on some systems each send to a not yet resolved
+    // neighbour takes a moment, and answers must be read meanwhile.
+    let sender = sock.try_clone()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let half = wait / 2;
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        for round in 0..2 {
+            if round == 1 {
+                // UDP may drop a probe; send a second round halfway through.
+                std::thread::sleep(half.saturating_sub(started.elapsed()));
+            }
+            for t in &targets {
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                let _ = sender.send_to(&msg, SocketAddrV4::new(*t, PROBE_PORT));
+            }
         }
-    };
-    send_all();
+    });
     let deadline = Instant::now() + wait;
-    let mut resent = false;
     let mut found: Vec<DiscoveredHost> = Vec::new();
     let mut buf = [0u8; 512];
     loop {
         let now = Instant::now();
         if now >= deadline {
             break;
-        }
-        // UDP may drop a probe; send a second round halfway through.
-        if !resent && deadline - now < wait / 2 {
-            send_all();
-            resent = true;
         }
         sock.set_read_timeout(Some((deadline - now).min(Duration::from_millis(100))))?;
         let Ok((n, from)) = sock.recv_from(&mut buf) else {
@@ -215,6 +225,7 @@ pub fn probe(wait: Duration, extra: &[Net]) -> Result<Vec<DiscoveredHost>> {
             merge(&mut found, h);
         }
     }
+    stop.store(true, Ordering::Relaxed);
     Ok(found)
 }
 

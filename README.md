@@ -76,26 +76,32 @@ Alle Versionen stehen unter [Releases](../../releases). Entpacken und `pvnc` bzw
 
 ## In einer Minute verbunden
 
-**1. Auf dem Rechner, der gesteuert werden soll:** `pvnc host --pair` starten (oder im Menü die Taste `h`). PVNC zeigt einen 6-stelligen Kopplungscode, der 5 Minuten gilt.
+**1. Auf beiden Rechnern `pvnc` per Doppelklick starten.** Es öffnet sich das Startfenster. Auf dem Rechner, der gesteuert werden soll, auf **Freigabe starten** klicken.
 
-<p align="center"><img src="docs/img/host.png" alt="Terminal: PVNC-Host läuft, zeigt Fingerprint und Kopplungscode 929 829" width="560"></p>
+**2. Auf deinem Rechner:** Das Fenster listet alle PVNC-Rechner im Netz (**Netzwerk scannen** sucht erneut). Beim gewünschten Gerät auf **Verbinden** klicken, oder die IP-Adresse von Hand eintragen.
 
-**2. Auf deinem Rechner:** `pvnc` per Doppelklick starten. Das Menü listet alle PVNC-Rechner im Netz. Nummer wählen, beim ersten Mal den Code eintippen, fertig.
+<p align="center"><img src="docs/img/start.png" alt="Startfenster: gefundener Rechner Büro-PC, Netzwerk-Scan, Verbinden per IP-Adresse, Freigabe und Tastatur" width="460"></p>
 
-<p align="center"><img src="docs/img/menu.png" alt="Geführtes Menü: gefundene Geräte, IP-Eingabe und Tastatur-Umschaltung" width="740"></p>
+**3. Beim ersten Mal bestätigen.** Beide Rechner zeigen dieselbe sechsstellige Zahl. Stimmt sie überein, auf dem einen Rechner **Code stimmt überein** und auf dem anderen **Erlauben** klicken. Ab dann verbinden sich die beiden Geräte ohne Nachfrage.
 
-**3. Loslegen.** Das Fenster öffnet sich mit dem entfernten Bildschirm, Maus und Tastatur funktionieren sofort. Ab jetzt reicht ein Doppelklick, ein Code ist nicht mehr nötig.
+<p align="center"><img src="docs/img/pairing.png" alt="Links die Verbindungsanfrage am freigebenden Rechner, rechts derselbe Code 340 682 am anfragenden Rechner" width="900"></p>
+
+**4. Loslegen.** Das Fenster mit dem entfernten Bildschirm öffnet sich, Maus und Tastatur funktionieren sofort.
+
+**Andere Netze (VLANs):** Unter *Weitere Netze scannen* lassen sich Netze hinter dem Router eintragen, z. B. `192.168.20.0/24`. Dafür muss die Firewall zwischen den Netzen UDP 47500 und 47501 sowie TCP 47500 (einmalig zum Koppeln) erlauben.
 
 <details>
 <summary><b>Lieber per Kommandozeile?</b></summary>
 
 ```sh
 # Rechner, der gesteuert werden soll
-pvnc host --pair                  # zeigt einen Kopplungscode
+pvnc host                         # Anfragen neuer Geräte hier mit j bestätigen
+pvnc host --pair                  # zusätzlich 6-stelliger Code, falls niemand am Host sitzt
 
 # Dein Rechner
 pvnc discover                     # PVNC-Rechner im Netz anzeigen
-pvnc pair "Mac mini" 123456       # einmalig koppeln (Name oder IP-Adresse)
+pvnc pair "Mac mini"              # einmalig koppeln, am Host bestätigen (Name oder IP)
+pvnc pair "Mac mini" 123456       # oder mit dem Code von `pvnc host --pair`
 pvnc view "Mac mini"              # Fenster öffnen und steuern
 ```
 
@@ -113,15 +119,16 @@ pvnc view "Mac mini"              # Fenster öffnen und steuern
 
 Standard ist der **Zeichen-Modus**: Was du tippst, kommt als Zeichen an. Es zählt das Tastaturlayout des Rechners, an dem du sitzt, also zum Beispiel QWERTZ mit ä, ö, ü, ß und @ über AltGr, egal welches Layout der andere Rechner eingestellt hat. Tastenkürzel (Strg, Cmd oder Win plus Taste) und Sondertasten (Enter, Pfeile, F-Tasten) gehen als Tastenposition.
 
-Für Spiele, oder wenn beide Seiten dasselbe Layout haben, gibt es den Modus **Tastenpositionen**. Dann entscheidet das Layout des Hosts. Umschalten im Menü mit `t` oder mit `pvnc view --keyboard scancode "Name"` bzw. `--keyboard text`. Die Wahl wird gespeichert.
+Für Spiele, oder wenn beide Seiten dasselbe Layout haben, gibt es den Modus **Tastenpositionen**. Dann entscheidet das Layout des Hosts. Umschalten im Startfenster unter *Tastatur* oder mit `pvnc view --keyboard scancode "Name"` bzw. `--keyboard text`. Die Wahl wird gespeichert.
 
 ## Sicherheit
 
 - **WireGuard** (Noise IK, Curve25519, ChaCha20-Poly1305) über Mullvads [GotaTun](https://github.com/mullvad/gotatun), direkt im Programm.
-- **Kopplung per 6-stelligem Code** mit SPAKE2. Der Code wird nie übertragen und lässt sich nicht offline erraten. Nach 3 Fehlversuchen oder 5 Minuten schließt der Host das Kopplungsfenster.
+- **Kopplung per Bestätigung:** Beide Geräte zeigen dieselbe sechsstellige Zahl, berechnet aus beiden Schlüsseln und je einem Zufallswert. Der Host legt sich auf seinen Zufallswert fest, bevor er den des Viewers kennt, daher kann ein Angreifer im Netz die Zahlen nicht passend machen (Chance 1 zu 1 000 000). Vertraut wird erst, wenn am Host „Erlauben“ und am Viewer „Code stimmt überein“ geklickt wurde.
+- **Kopplung per Code** (`pvnc host --pair`, wenn niemand am Host sitzt): SPAKE2, der Code wird nie übertragen und lässt sich nicht offline erraten. Nach 3 Fehlversuchen oder 5 Minuten ist der Code ungültig.
 - **Nur gekoppelte Geräte** kommen durch. Fremde Handshakes verwirft der Endpunkt, bevor er Zustand anlegt.
-- Die LAN-Suche (mDNS/Bonjour) verrät nur Name, Port und öffentlichen Schlüssel.
-- **Ports:** UDP 47500 für Sitzungen, TCP 47500 nur während der Kopplung. Im LAN ist keine Router-Einstellung nötig. Beim ersten Start fragt eventuell die Firewall.
+- Die Suche (mDNS/Bonjour und der Netzwerk-Scan über UDP 47501) verrät nur Name, Port und öffentlichen Schlüssel. Scan-Anfragen beantwortet der Host nur aus privaten Netzen.
+- **Ports:** UDP 47500 für Sitzungen, UDP 47501 für den Netzwerk-Scan, TCP 47500 für Kopplungsanfragen. Im LAN ist keine Router-Einstellung nötig. Beim ersten Start fragt eventuell die Firewall.
 - Schlüssel und gekoppelte Geräte liegen nur für deinen Benutzer lesbar unter `~/Library/Application Support/de.pvnc.pvnc/` (macOS), `%APPDATA%\pvnc\pvnc\config\` (Windows) bzw. `~/.config/pvnc/` (Linux).
 
 ## Selbst bauen
@@ -140,7 +147,7 @@ Aufbau des Codes (Details in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md)):
 |---|---|
 | `pvnc-proto` | Nachrichten, Eingabe-Events, Video-Fragmentierung und verlusttolerante Reassemblierung |
 | `pvnc-net` | verschlüsselter UDP-Endpunkt auf Basis von WireGuard |
-| `pvnc-pair` | Kopplung (SPAKE2) und Liste vertrauter Geräte |
+| `pvnc-pair` | Kopplung (Bestätigung oder SPAKE2-Code) und Liste vertrauter Geräte |
 | `pvnc-discovery` | LAN-Suche per mDNS |
 | `pvnc-media` | Bildschirmaufnahme, Encoding, Eingabe, Videoanzeige je Betriebssystem |
 | `pvnc-viewer` | Viewer-Fenster: Anzeige und Erfassung von Maus und Tastatur |
@@ -152,7 +159,7 @@ Beiträge sind willkommen. Fehler und Wünsche bitte als [Issue](../../issues) m
 
 **PVNC** is a fast, secure remote desktop for macOS, Windows and Linux on your local network. It streams the screen as low-latency H.264 video over UDP, encrypted with WireGuard built into the program. There is one standalone binary per system: no port forwarding, no server, no account, no subscription.
 
-Download the [latest release](../../releases/latest), run `pvnc` (double-click opens a menu), and pair two computers once with the 6-digit code shown by `pvnc host --pair`. The keyboard defaults to text mode, so your local layout (QWERTZ, AZERTY, …) is what arrives on the other side. Licensed under GPL-3.0-or-later.
+Download the [latest release](../../releases/latest) and double-click `pvnc`: a window lists every PVNC computer on the network (a scan button and manual IP entry are there too, and other VLANs can be added). Click *Start sharing* on the computer to be controlled and *Connect* on yours. The first time, both screens show the same 6-digit number; confirm it on both sides and the two devices trust each other from then on. The keyboard defaults to text mode, so your local layout (QWERTZ, AZERTY, …) is what arrives on the other side. Licensed under GPL-3.0-or-later.
 
 ## Lizenz
 

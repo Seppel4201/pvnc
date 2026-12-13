@@ -227,15 +227,15 @@
     <div class="steps">
       <div class="card step">
         <h3 data-de>Rechner freigeben</h3><h3 data-en>Share a computer</h3>
-        <p data-de>Auf dem Rechner, der gesteuert werden soll. PVNC zeigt einen 6-stelligen Code.</p>
-        <p data-en>On the computer you want to control. PVNC shows a 6-digit code.</p>
-        <pre>pvnc host --pair</pre>
+        <p data-de>pvnc per Doppelklick starten und auf dem Rechner, der gesteuert werden soll, „Freigabe starten“ klicken.</p>
+        <p data-en>Double-click pvnc and click “Start sharing” on the computer you want to control.</p>
+        <pre>pvnc host</pre>
       </div>
       <div class="card step">
-        <h3 data-de>Code eingeben</h3><h3 data-en>Enter the code</h3>
-        <p data-de>Auf deinem Rechner pvnc starten (Doppelklick), den Rechner wählen und den Code eintippen.</p>
-        <p data-en>Start pvnc on your computer (double-click), pick the computer and type the code.</p>
-        <pre>pvnc pair "Mac mini" 123456</pre>
+        <h3 data-de>Verbinden und bestätigen</h3><h3 data-en>Connect and confirm</h3>
+        <p data-de>Auf deinem Rechner den gefundenen Rechner wählen. Beim ersten Mal zeigen beide dieselbe Zahl: hier bestätigen, dort erlauben.</p>
+        <p data-en>Pick the computer on yours. The first time, both show the same number: confirm here, allow there.</p>
+        <pre>pvnc pair "Mac mini"</pre>
       </div>
       <div class="card step">
         <h3 data-de>Loslegen</h3><h3 data-en>Go</h3>
@@ -258,7 +258,7 @@
       <tbody>
         <tr><td data-de>Übertragung</td><td data-en>Transport</td><td class="yes" data-de>H.264-Video über UDP</td><td class="yes" data-en>H.264 video over UDP</td><td class="no" data-de>Bildkacheln über TCP</td><td class="no" data-en>Screen tiles over TCP</td></tr>
         <tr><td data-de>Verschlüsselung</td><td data-en>Encryption</td><td class="yes" data-de>Immer, WireGuard eingebaut</td><td class="yes" data-en>Always, WireGuard built in</td><td class="no" data-de>Je nach Server und Einstellung</td><td class="no" data-en>Depends on server and settings</td></tr>
-        <tr><td data-de>Anmeldung</td><td data-en>Authentication</td><td class="yes" data-de>Schlüsselpaar, einmal per Code gekoppelt</td><td class="yes" data-en>Key pair, paired once by code</td><td class="no" data-de>Meist ein Passwort</td><td class="no" data-en>Usually a password</td></tr>
+        <tr><td data-de>Anmeldung</td><td data-en>Authentication</td><td class="yes" data-de>Schlüsselpaar, einmal per Bestätigung gekoppelt</td><td class="yes" data-en>Key pair, paired once by confirmation</td><td class="no" data-de>Meist ein Passwort</td><td class="no" data-en>Usually a password</td></tr>
         <tr><td data-de>Einrichtung</td><td data-en>Setup</td><td class="yes" data-de>Automatische Suche im LAN</td><td class="yes" data-en>Automatic LAN discovery</td><td class="no" data-de>IP-Adresse und Port eintragen</td><td class="no" data-en>Enter IP address and port</td></tr>
         <tr><td data-de>Kosten</td><td data-en>Cost</td><td class="yes" data-de>Kostenlos, Open Source</td><td class="yes" data-en>Free, open source</td><td class="no" data-de>Je nach Anbieter</td><td class="no" data-en>Depends on vendor</td></tr>
       </tbody>
@@ -274,8 +274,8 @@
     <p class="sub" data-en>Only paired devices get through at all. The WireGuard endpoint drops everything else before PVNC sees it.</p>
     <details>
       <summary><span data-de>Wie funktioniert die Kopplung?</span><span data-en>How does pairing work?</span></summary>
-      <p data-de>Der Host zeigt einen 6-stelligen Code. Beide Seiten führen damit SPAKE2 aus, ein Verfahren, bei dem der Code nie übertragen wird und nicht offline erraten werden kann. Danach tauschen sie ihre öffentlichen WireGuard-Schlüssel verschlüsselt aus. Nach drei Fehlversuchen oder fünf Minuten schließt sich das Kopplungsfenster.</p>
-      <p data-en>The host shows a 6-digit code. Both sides run SPAKE2 with it, a protocol where the code is never transmitted and cannot be guessed offline. They then exchange their WireGuard public keys, encrypted. After three failed attempts or five minutes the pairing window closes.</p>
+      <p data-de>Beide Geräte zeigen dieselbe 6-stellige Zahl, berechnet aus beiden WireGuard-Schlüsseln und je einem Zufallswert. Der Host legt sich auf seinen Wert fest, bevor er den des anderen kennt, daher kann niemand im Netz die Zahlen passend machen. Vertraut wird erst, wenn beide Seiten bestätigt haben. Ohne jemanden am Host geht es auch per Code (SPAKE2).</p>
+      <p data-en>Both devices show the same 6-digit number, derived from both WireGuard keys and a random value from each side. The host commits to its value before it sees the other one, so nobody on the network can make the numbers match. Trust is only established once both sides confirmed. Without anyone at the host, a code (SPAKE2) works too.</p>
     </details>
     <details>
       <summary><span data-de>Welche Ports werden genutzt?</span><span data-en>Which ports are used?</span></summary>

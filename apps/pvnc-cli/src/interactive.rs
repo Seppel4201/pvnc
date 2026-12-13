@@ -90,12 +90,12 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
     };
     match choice.as_str() {
         "h" | "H" if can_host => {
-            println!("\nStarte Host mit Kopplungscode. Beenden mit Strg+C.\n");
+            println!("\nStarte die Freigabe. Beenden mit Strg+C.\n");
             return rt.block_on(crate::host::run(
                 ctx,
                 crate::host::Options {
                     port: DEFAULT_PORT,
-                    pair: true,
+                    pair: false,
                     bench_mbit: None,
                     fps: 60,
                     bitrate_bps: 20_000_000,
@@ -126,9 +126,8 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
     session::view(rt, ctx, &name)
 }
 
-/// Ask for the code shown on the host and pair. Returns the host's name.
+/// Ask the host to pair; the person there confirms. Returns the host's name.
 fn pair_with(rt: &tokio::runtime::Runtime, ctx: &Ctx, addr: &str) -> Result<String> {
-    println!("\nAuf dem Host muss gerade ein Kopplungscode angezeigt werden.");
-    let code = ask("Kopplungscode (6 Ziffern): ")?;
-    rt.block_on(crate::pair(ctx, addr, &code))
+    println!("\nFrage den Host an …");
+    rt.block_on(crate::pair_confirm(ctx, addr, crate::confirm_in_terminal))
 }
