@@ -4,6 +4,7 @@ description = "LAN discovery of PVNC hosts via mDNS / Bonjour"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 pvnc-net.workspace = true

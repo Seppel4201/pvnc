@@ -13,7 +13,7 @@ use pvnc_proto::{Control, Datagram, PROTOCOL_VERSION, Reassembler, ReassemblyEve
 use pvnc_viewer::{Stats, ViewerEvent, ViewerOptions};
 use tokio::sync::mpsc;
 
-use crate::{Ctx, resolve};
+use crate::{Ctx, discover, resolve};
 
 struct Connected {
     ep: Endpoint,
@@ -22,6 +22,26 @@ struct Connected {
     name: String,
     width: u32,
     height: u32,
+}
+
+/// Addresses to try, best first: the last address that worked, then what mDNS finds.
+async fn candidates(device: &pvnc_pair::TrustedDevice, key: PeerKey) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    if let Some(last) = device.last_addr.as_deref()
+        && let Ok(a) = resolve(last, None).await
+    {
+        out.push(a);
+    }
+    if let Ok(hosts) = discover(Duration::from_secs(2)).await
+        && let Some(h) = hosts.iter().find(|h| h.key == key)
+    {
+        for a in &h.addrs {
+            if !out.contains(a) {
+                out.push(*a);
+            }
+        }
+    }
+    out
 }
 
 async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
@@ -35,37 +55,40 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
         bail!("„{host}“ ist nicht gekoppelt. Erst `pvnc pair` ausführen.")
     };
     let key = device.key().context("ungültiger Schlüssel")?;
-    let addr = match resolve(&device.name, Some(key)).await {
-        Ok(a) => a,
-        Err(_) => {
-            resolve(
-                device
-                    .last_addr
-                    .as_deref()
-                    .context("keine bekannte Adresse")?,
-                None,
-            )
-            .await?
-        }
-    };
+    let addrs = candidates(&device, key).await;
+    if addrs.is_empty() {
+        bail!("„{}“ wurde im Netz nicht gefunden", device.name);
+    }
 
-    let bind: SocketAddr = if addr.is_ipv4() {
-        "0.0.0.0:0".parse()?
-    } else {
-        "[::]:0".parse()?
+    let mut connected = None;
+    for addr in &addrs {
+        let bind: SocketAddr = if addr.is_ipv4() {
+            "0.0.0.0:0".parse()?
+        } else {
+            "[::]:0".parse()?
+        };
+        let trust = ctx.trust.clone();
+        let (ep, events) = Endpoint::bind(bind, ctx.identity.clone(), move |k: &PeerKey| {
+            trust.get(k).is_some()
+        })
+        .await?;
+        let t0 = Instant::now();
+        match ep.connect(*addr, key, Duration::from_millis(1500)).await {
+            Ok(()) => {
+                println!(
+                    "WireGuard-Verbindung zu „{}“ ({addr}) in {:.1} ms",
+                    device.name,
+                    t0.elapsed().as_secs_f64() * 1000.0
+                );
+                connected = Some((ep, events, *addr));
+                break;
+            }
+            Err(e) => tracing::debug!(%addr, ?e, "address not reachable"),
+        }
+    }
+    let Some((ep, mut events, addr)) = connected else {
+        bail!("„{}“ antwortet nicht (versucht: {addrs:?})", device.name)
     };
-    let trust = ctx.trust.clone();
-    let (ep, mut events) = Endpoint::bind(bind, ctx.identity.clone(), move |k: &PeerKey| {
-        trust.get(k).is_some()
-    })
-    .await?;
-    let t0 = Instant::now();
-    ep.connect(addr, key, Duration::from_secs(5)).await?;
-    println!(
-        "WireGuard-Verbindung zu „{}“ ({addr}) in {:.1} ms",
-        device.name,
-        t0.elapsed().as_secs_f64() * 1000.0
-    );
     let _ = ctx.trust.set_last_addr(&key, &addr.to_string());
 
     let hello = Control::Hello {
@@ -76,23 +99,30 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
     };
     // The hello may get lost like any datagram: repeat until the host answers.
     let deadline = Instant::now() + Duration::from_secs(15);
+    let mut retry = Duration::from_millis(300);
     loop {
         ep.send(&key, &Datagram::Control(hello.clone()).encode())
             .await?;
-        let wait = tokio::time::timeout(Duration::from_millis(500), async {
+        let wait = tokio::time::timeout(retry, async {
             while let Some(ev) = events.recv().await {
-                if let Event::Data { payload, .. } = ev
-                    && let Ok(Datagram::Control(Control::StreamInfo { width, height, .. })) =
-                        Datagram::decode(payload)
-                {
-                    return Some((width, height));
+                let Event::Data { payload, .. } = ev else {
+                    continue;
+                };
+                match Datagram::decode(payload) {
+                    Ok(Datagram::Control(Control::StreamInfo { width, height, .. })) => {
+                        return Ok((width, height));
+                    }
+                    Ok(Datagram::Control(Control::SessionError { message })) => {
+                        return Err(message);
+                    }
+                    _ => {}
                 }
             }
-            None
+            Err("Verbindung geschlossen".to_owned())
         })
         .await;
         match wait {
-            Ok(Some((width, height))) => {
+            Ok(Ok((width, height))) => {
                 return Ok(Connected {
                     ep,
                     events,
@@ -102,11 +132,11 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
                     height,
                 });
             }
-            Ok(None) => bail!("Verbindung geschlossen"),
+            Ok(Err(message)) => bail!("Der Host konnte die Sitzung nicht starten: {message}"),
             Err(_) if Instant::now() > deadline => {
-                bail!("Host startet keine Sitzung (Berechtigungen auf dem Host prüfen)")
+                bail!("Der Host antwortet nicht auf die Sitzungsanfrage")
             }
-            Err(_) => {}
+            Err(_) => retry = (retry * 2).min(Duration::from_secs(2)),
         }
     }
 }

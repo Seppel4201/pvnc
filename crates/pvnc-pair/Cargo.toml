@@ -4,6 +4,7 @@ description = "Device pairing (SPAKE2 with a 6-digit code) and the trust store o
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 pvnc-net.workspace = true

@@ -52,6 +52,10 @@ pub enum Control {
         text: String,
     },
     Bye,
+    /// Host -> viewer: the session could not be started (e.g. missing permission).
+    SessionError {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +132,9 @@ mod tests {
             Control::Ping {
                 id: 7,
                 sent_us: 123_456,
+            },
+            Control::SessionError {
+                message: "Keine Berechtigung".into(),
             },
             Control::Clipboard {
                 text: "Grüße".into(),

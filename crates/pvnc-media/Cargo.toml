@@ -4,6 +4,7 @@ description = "Screen capture, hardware video encoding and input injection per p
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 pvnc-proto.workspace = true

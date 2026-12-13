@@ -53,6 +53,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     }
 
     let mut session: Option<Session> = None;
+    let mut last_failure: Option<(PeerKey, Instant, String)> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         let ev = tokio::select! {
@@ -96,26 +97,52 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                         if protocol != PROTOCOL_VERSION {
                             tracing::warn!(protocol, "viewer speaks another protocol version");
                         }
-                        session = None; // stop a previous session first
+                        // The viewer repeats its hello until it sees StreamInfo. Answer a repeat
+                        // from the viewer we already serve instead of restarting the capture.
+                        if let Some(s) = session.as_ref().filter(|s| s.peer == peer) {
+                            endpoint
+                                .send(&peer, &Datagram::Control(s.stream_info()).encode())
+                                .await?;
+                            s.request_keyframe();
+                            continue;
+                        }
+                        // Don't hammer a failing capture setup (e.g. missing permission).
+                        if let Some((p, t, msg)) = &last_failure
+                            && *p == peer
+                            && t.elapsed() < Duration::from_secs(3)
+                        {
+                            let err = Control::SessionError {
+                                message: msg.clone(),
+                            };
+                            endpoint
+                                .send(&peer, &Datagram::Control(err).encode())
+                                .await?;
+                            continue;
+                        }
+                        session = None; // stop a session of another viewer first
                         match Session::start(&endpoint, peer, &opts, max_width, max_height).await {
                             Ok(s) => {
                                 println!(
                                     "Sitzung gestartet von {viewer_name}: {}x{} @ {} fps",
                                     s.width, s.height, opts.fps
                                 );
-                                let info = Control::StreamInfo {
-                                    codec: Codec::H264,
-                                    width: s.width,
-                                    height: s.height,
-                                    fps: opts.fps as u16,
-                                    display_id: 0,
-                                };
                                 endpoint
-                                    .send(&peer, &Datagram::Control(info).encode())
+                                    .send(&peer, &Datagram::Control(s.stream_info()).encode())
                                     .await?;
                                 session = Some(s);
+                                last_failure = None;
                             }
-                            Err(e) => eprintln!("Sitzung konnte nicht gestartet werden: {e:#}"),
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                eprintln!("Sitzung konnte nicht gestartet werden: {msg}");
+                                let err = Control::SessionError {
+                                    message: msg.clone(),
+                                };
+                                endpoint
+                                    .send(&peer, &Datagram::Control(err).encode())
+                                    .await?;
+                                last_failure = Some((peer, Instant::now(), msg));
+                            }
                         }
                     }
                     Datagram::Control(Control::Ping { id, sent_us }) => {
@@ -213,6 +240,7 @@ struct Session {
     injector: Option<pvnc_media::mac::Injector>,
     width: u32,
     height: u32,
+    fps: u32,
     last_seen: Instant,
 }
 
@@ -251,6 +279,7 @@ impl Session {
                 injector: None,
                 width: 1920,
                 height: 1080,
+                fps: opts.fps,
                 last_seen: Instant::now(),
             });
         }
@@ -298,6 +327,7 @@ impl Session {
             injector: Some(Injector::new(Some(display))),
             width,
             height,
+            fps: opts.fps,
             last_seen: Instant::now(),
         })
     }
@@ -307,6 +337,16 @@ impl Session {
         anyhow::bail!(
             "Bildschirmfreigabe ist auf diesem Betriebssystem noch nicht umgesetzt (nur --bench)"
         )
+    }
+
+    fn stream_info(&self) -> Control {
+        Control::StreamInfo {
+            codec: Codec::H264,
+            width: self.width,
+            height: self.height,
+            fps: self.fps as u16,
+            display_id: 0,
+        }
     }
 
     fn request_keyframe(&self) {
