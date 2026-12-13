@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pvnc_proto::InputEvent;
@@ -303,7 +303,7 @@ impl Decoder {
                 y[(row * w + col) as usize] = (16 + (col + self.n) * 219 / w.max(1) % 220) as u8;
             }
         }
-        for (i, px) in uv.chunks_exact_mut(2).enumerate() {
+        for (i, px) in uv.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let band = (i as u32 % (w / 2).max(1)) * 8 / (w / 2).max(1);
             px[0] = (64 + band * 16) as u8;
             px[1] = (192 - band * 16) as u8;
@@ -326,6 +326,7 @@ fn start_presenter(
     events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
     redraw: Arc<AtomicBool>,
 ) -> Result<()> {
+    use anyhow::Context;
     use std::sync::mpsc::RecvTimeoutError;
     // The surface must be created on the main thread: Windows (winit) refuses to hand out
     // the window handle anywhere else. The finished renderer then moves to its own thread.
