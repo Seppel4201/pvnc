@@ -151,6 +151,34 @@ pub fn hid_to_windows(usage: u16) -> Option<u16> {
     })
 }
 
+/// USB HID usage -> Linux evdev key code (`KEY_*`, as in the kernel's `hid_keyboard`
+/// table). X11 keycodes are these plus 8.
+pub fn hid_to_linux(usage: u16) -> Option<u16> {
+    #[rustfmt::skip]
+    const TABLE: [u8; 0x74] = [
+          0,   0,   0,   0,  30,  48,  46,  32,  18,  33,  34,  35,  23,  36,  37,  38,
+         50,  49,  24,  25,  16,  19,  31,  20,  22,  47,  17,  45,  21,  44,   2,   3,
+          4,   5,   6,   7,   8,   9,  10,  11,  28,   1,  14,  15,  57,  12,  13,  26,
+         27,  43,  43,  39,  40,  41,  51,  52,  53,  58,  59,  60,  61,  62,  63,  64,
+         65,  66,  67,  68,  87,  88,  99,  70, 119, 110, 102, 104, 111, 107, 109, 106,
+        105, 108, 103,  69,  98,  55,  74,  78,  96,  79,  80,  81,  75,  76,  77,  71,
+         72,  73,  82,  83,  86, 127, 116, 117, 183, 184, 185, 186, 187, 188, 189, 190,
+        191, 192, 193, 194,
+    ];
+    const MODIFIERS: [u16; 8] = [29, 42, 56, 125, 97, 54, 100, 126]; // LCtrl..RMeta
+    match usage {
+        0xE0..=0xE7 => Some(MODIFIERS[(usage - 0xE0) as usize]),
+        0x7F => Some(113), // Mute
+        0x80 => Some(115), // Volume up
+        0x81 => Some(114), // Volume down
+        _ => TABLE
+            .get(usage as usize)
+            .copied()
+            .filter(|&c| c != 0)
+            .map(u16::from),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +191,21 @@ mod tests {
         assert_eq!(hid_to_windows(0x04), Some(0x1E));
         assert_eq!(hid_to_windows(0x27), Some(0x0B)); // 0
         assert_eq!(hid_to_windows(0x52), Some(WIN_EXTENDED | 0x48)); // Up
+    }
+
+    #[test]
+    fn linux_codes() {
+        assert_eq!(hid_to_linux(0x04), Some(30)); // KEY_A
+        assert_eq!(hid_to_linux(0x1D), Some(44)); // KEY_Z
+        assert_eq!(hid_to_linux(0x28), Some(28)); // KEY_ENTER
+        assert_eq!(hid_to_linux(0x52), Some(103)); // KEY_UP
+        assert_eq!(hid_to_linux(0x64), Some(86)); // KEY_102ND (ISO < >)
+        assert_eq!(hid_to_linux(0xE6), Some(100)); // KEY_RIGHTALT (AltGr)
+        assert_eq!(hid_to_linux(0x00), None);
+        // Every key the viewer can send maps to a code.
+        for u in (0x04..=0x65).chain(0xE0..=0xE7) {
+            assert!(hid_to_linux(u).is_some(), "{u:#x}");
+        }
     }
 
     #[test]

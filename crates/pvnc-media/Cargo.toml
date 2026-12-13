@@ -35,3 +35,9 @@ windows = { version = "0.101", features = [
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Software H.264 (built from source, no system library needed).
+openh264 = "0.9"
+x11rb = { version = "0.14", features = ["shm", "xfixes", "xtest"] }
+libc = "0.2"

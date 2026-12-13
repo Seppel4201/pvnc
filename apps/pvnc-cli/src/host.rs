@@ -228,16 +228,16 @@ fn check_permissions() {}
 
 enum Source {
     Synthetic(Arc<Notify>),
-    #[cfg(target_os = "macos")]
-    Screen(Arc<pvnc_media::mac::HostStream>),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Screen(Arc<pvnc_media::HostStream>),
 }
 
 struct Session {
     peer: PeerKey,
     source: Source,
     forward: JoinHandle<()>,
-    #[cfg(target_os = "macos")]
-    injector: Option<pvnc_media::mac::Injector>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    injector: Option<pvnc_media::Injector>,
     width: u32,
     height: u32,
     fps: u32,
@@ -247,7 +247,7 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.forward.abort();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(inj) = self.injector.as_mut() {
             inj.inject(&InputEvent::ReleaseAll);
         }
@@ -275,7 +275,7 @@ impl Session {
                 peer,
                 source: Source::Synthetic(notify),
                 forward,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 injector: None,
                 width: 1920,
                 height: 1080,
@@ -286,7 +286,7 @@ impl Session {
         Self::start_screen(ep, peer, opts, max_w, max_h).await
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     async fn start_screen(
         ep: &Endpoint,
         peer: PeerKey,
@@ -295,7 +295,7 @@ impl Session {
         max_h: u32,
     ) -> Result<Self> {
         use pvnc_media::StreamConfig;
-        use pvnc_media::mac::{HostStream, Injector};
+        use pvnc_media::{HostStream, Injector};
         let cfg = StreamConfig {
             display_id: None,
             max_width: max_w.clamp(320, 7680),
@@ -332,7 +332,7 @@ impl Session {
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     async fn start_screen(_: &Endpoint, _: PeerKey, _: &Options, _: u32, _: u32) -> Result<Self> {
         anyhow::bail!(
             "Bildschirmfreigabe ist auf diesem Betriebssystem noch nicht umgesetzt (nur --bench)"
@@ -352,13 +352,13 @@ impl Session {
     fn request_keyframe(&self) {
         match &self.source {
             Source::Synthetic(n) => n.notify_one(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Source::Screen(s) => s.request_keyframe(),
         }
     }
 
     fn inject(&mut self, _ev: &InputEvent) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(inj) = self.injector.as_mut() {
             inj.inject(_ev);
         }

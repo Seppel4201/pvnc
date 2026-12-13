@@ -1,10 +1,10 @@
 # PVNC
 
-Schneller, sicherer Remote-Desktop für macOS und Windows. Gedacht für das lokale Netz:
+Schneller, sicherer Remote-Desktop für macOS, Windows und Linux. Gedacht für das lokale Netz:
 keine Portfreigaben, kein Server, kein Abo. Ein einziges Programm, WireGuard ist eingebaut:
 keine zusätzliche VPN-App, keine Treiber, keine Installation.
 
-*Fast, secure remote desktop for macOS and Windows on your local network. One standalone
+*Fast, secure remote desktop for macOS, Windows and Linux on your local network. One standalone
 binary with WireGuard built in; no port forwarding, no server, no account. GPL-3.0.*
 
 ## Download
@@ -16,10 +16,14 @@ ein Menü).
 macOS: Die Datei ist (noch) nicht von Apple signiert. Beim ersten Start daher im Finder
 Rechtsklick > Öffnen, oder im Terminal `xattr -d com.apple.quarantine pvnc` ausführen.
 
-**Status:** Kern fertig (Protokoll, WireGuard-Transport, Kopplung, LAN-Suche).
-macOS: Host (Bildschirmaufnahme, Hardware-Encoding, Maus/Tastatur) und Viewer-Fenster
-sind umgesetzt und werden gerade auf echter Hardware getestet. Windows: Viewer umgesetzt,
-Host folgt.
+**Status:**
+
+| System | Viewer | Host |
+|---|---|---|
+| macOS (Apple Silicon) | ✅ | ✅ ScreenCaptureKit + VideoToolbox (Hardware) |
+| Windows 10/11 | ✅ | in Arbeit |
+| Linux (X11) | ✅ | ✅ X11 + OpenH264 (Software) |
+| Linux (Wayland) | ✅ | in Arbeit (in X11-Sitzungen läuft es schon) |
 
 ## Warum schneller als VNC
 

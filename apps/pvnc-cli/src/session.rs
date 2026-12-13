@@ -145,7 +145,8 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
 pub fn view(rt: tokio::runtime::Runtime, ctx: Ctx, host: &str) -> Result<()> {
     let conn = rt.block_on(connect(&ctx, host, (3840, 2160)))?;
     println!("Stream {}x{}", conn.width, conn.height);
-    let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Bytes>(2);
+    // Room for a short hiccup of the presenter; it drains the queue and shows the newest.
+    let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Bytes>(8);
     let (ui_tx, ui_rx) = mpsc::unbounded_channel::<ViewerEvent>();
     let stats = Arc::new(Mutex::new(Stats::default()));
     let opts = ViewerOptions {

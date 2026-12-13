@@ -239,6 +239,7 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let down = event.state == ElementState::Pressed;
+                tracing::trace!(?code, down, text = ?event.text, logical = ?event.logical_key, mods = ?st.modifiers, "Taste");
                 if !down && st.swallowed.remove(&code) {
                     return;
                 }
@@ -350,48 +351,8 @@ fn start_presenter(
 #[cfg(windows)]
 use pvnc_media::windows::H264Decoder as Decoder;
 
-/// No hardware decoder on this platform yet: every received frame is shown as a
-/// moving test pattern. This exercises the whole transport and GPU path (development aid).
-#[cfg(not(any(windows, target_os = "macos")))]
-struct Decoder {
-    size: (u32, u32),
-    n: u32,
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-impl Decoder {
-    fn new(width: u32, height: u32) -> Result<Self> {
-        tracing::warn!("kein Video-Decoder auf diesem System: zeige Testbild");
-        Ok(Self {
-            size: (width, height),
-            n: 0,
-        })
-    }
-
-    fn decode(&mut self, _: &[u8]) -> Result<Vec<pvnc_media::Nv12Frame>> {
-        let (w, h) = self.size;
-        self.n = self.n.wrapping_add(4);
-        let mut data = vec![0u8; (w * h + w * h.div_ceil(2)) as usize];
-        let (y, uv) = data.split_at_mut((w * h) as usize);
-        for row in 0..h {
-            for col in 0..w {
-                y[(row * w + col) as usize] = (16 + (col + self.n) * 219 / w.max(1) % 220) as u8;
-            }
-        }
-        for (i, px) in uv.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let band = (i as u32 % (w / 2).max(1)) * 8 / (w / 2).max(1);
-            px[0] = (64 + band * 16) as u8;
-            px[1] = (192 - band * 16) as u8;
-        }
-        Ok(vec![pvnc_media::Nv12Frame {
-            width: w,
-            height: h,
-            pitch: w,
-            coded_height: h,
-            data,
-        }])
-    }
-}
+#[cfg(target_os = "linux")]
+use pvnc_media::linux::H264Decoder as Decoder;
 
 #[cfg(not(target_os = "macos"))]
 fn start_presenter(
@@ -422,38 +383,63 @@ fn start_presenter(
                     return;
                 }
             };
-            let mut ok = true;
+            // After a decode error, wait for the next keyframe instead of feeding the
+            // decoder P-frames whose references are gone.
+            let mut synced = true;
             loop {
-                match frames.recv_timeout(Duration::from_millis(30)) {
-                    Ok(data) => match decoder.decode(&data) {
-                        Ok(decoded) => {
-                            if let Some(f) = decoded.last() {
-                                renderer.upload(f);
-                                renderer.render();
-                            }
-                            ok = true;
-                        }
-                        Err(e) => {
-                            tracing::warn!("Dekodierfehler: {e:#}");
-                            if ok {
-                                events(ViewerEvent::RequestKeyframe);
-                            }
-                            ok = false;
-                            if let Ok(d) = Decoder::new(video.0, video.1) {
-                                decoder = d;
-                            }
-                        }
-                    },
+                let first = match frames.recv_timeout(Duration::from_millis(30)) {
+                    Ok(data) => data,
                     Err(RecvTimeoutError::Timeout) => {
                         if redraw.swap(false, Ordering::AcqRel) {
                             renderer.render();
                         }
+                        continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
+                };
+                // Every frame must be decoded (P-frames build on each other), but when the
+                // display falls behind only the newest picture is shown.
+                let mut latest = None;
+                for data in std::iter::once(first).chain(frames.try_iter()) {
+                    if !synced && !is_keyframe(&data) {
+                        continue;
+                    }
+                    match decoder.decode(&data) {
+                        Ok(decoded) => {
+                            synced = true;
+                            if let Some(f) = decoded.into_iter().last() {
+                                latest = Some(f);
+                            }
+                        }
+                        Err(e) => {
+                            if synced {
+                                tracing::warn!("Dekodierfehler, warte auf Keyframe: {e:#}");
+                                events(ViewerEvent::RequestKeyframe);
+                            }
+                            synced = false;
+                            // A fresh decoder starts cleanly at the next keyframe.
+                            if let Ok(d) = Decoder::new(video.0, video.1) {
+                                decoder = d;
+                            }
+                        }
+                    }
+                }
+                if let Some(f) = latest {
+                    renderer.upload(&f);
+                    renderer.render();
                 }
             }
         })?;
     ready_rx.recv().context("Videoausgabe-Thread beendet")?
+}
+
+/// Whether an Annex-B access unit starts a new GOP (IDR slice or SPS present).
+#[cfg(not(target_os = "macos"))]
+fn is_keyframe(annexb: &[u8]) -> bool {
+    use pvnc_media::annexb::{h264_nal_type, split_annexb};
+    split_annexb(annexb)
+        .iter()
+        .any(|n| matches!(h264_nal_type(n), 5 | 7))
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Platform media layer: screen capture, hardware encoding, input injection.
 //!
 //! The rest of PVNC only sees [`EncodedFrame`]s (H.264 Annex-B access units) and
-//! [`pvnc_proto::InputEvent`]s; everything OS-specific lives in `mac` / `windows`.
+//! [`pvnc_proto::InputEvent`]s; everything OS-specific lives in `mac` / `windows` / `linux`.
 
 pub mod annexb;
 pub mod keymap;
@@ -11,6 +11,16 @@ pub mod mac;
 
 #[cfg(windows)]
 pub mod windows;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+/// Screen capture + encoding and input injection for the current platform.
+#[cfg(target_os = "macos")]
+pub use mac::{HostStream, Injector};
+
+#[cfg(target_os = "linux")]
+pub use linux::{HostStream, Injector};
 
 use bytes::Bytes;
 
