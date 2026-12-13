@@ -4,9 +4,11 @@
 //! and are handed to the platform presenter on a dedicated thread, so a busy UI never
 //! delays a frame. Input events go back to the session through [`ViewerEvent`]s.
 
-#[cfg(not(target_os = "macos"))]
 mod gpu;
 mod keys;
+pub mod pixels;
+
+pub use pixels::{Damage, Pixels};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -60,11 +62,19 @@ pub struct Stats {
     pub ended: bool,
 }
 
+/// Where the pictures come from.
+pub enum Source {
+    /// H.264 access units (Annex B) from a PVNC host.
+    Video(Receiver<Bytes>),
+    /// Finished pixels, e.g. from a VNC server.
+    Pixels(Arc<Pixels>),
+}
+
 pub struct ViewerOptions {
     pub title: String,
     pub video_width: u32,
     pub video_height: u32,
-    pub frames: Receiver<Bytes>,
+    pub source: Source,
     pub events: Box<dyn Fn(ViewerEvent) + Send + Sync>,
     pub stats: Arc<Mutex<Stats>>,
     pub keyboard: KeyboardMode,
@@ -129,6 +139,8 @@ struct State {
     modifiers: ModifiersState,
     /// Keys whose press went out as text (or was a dead key): their release is not sent.
     swallowed: HashSet<KeyCode>,
+    /// Picture source whose size can change during the session (VNC).
+    pixels: Option<Arc<Pixels>>,
 }
 
 impl State {
@@ -154,9 +166,14 @@ impl State {
         } else {
             String::new()
         };
+        let rtt = if s.rtt_ms > 0.0 {
+            format!(" · {:.1} ms", s.rtt_ms)
+        } else {
+            String::new()
+        };
         self.window.set_title(&format!(
-            "{} · {} fps · {:.1} Mbit/s · {:.1} ms{lost}",
-            self.title, s.fps, s.mbit, s.rtt_ms
+            "{} · {} fps · {:.1} Mbit/s{rtt}{lost}",
+            self.title, s.fps, s.mbit
         ));
     }
 
@@ -193,15 +210,24 @@ impl ApplicationHandler for App {
         let events: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::from(opts.events);
         let redraw = Arc::new(AtomicBool::new(false));
         let video = (opts.video_width, opts.video_height);
-        let presenter =
-            match start_presenter(&window, video, opts.frames, events.clone(), redraw.clone()) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::error!("Video output not available: {e:#}");
-                    el.exit();
-                    return;
-                }
-            };
+        let pixels = match &opts.source {
+            Source::Pixels(p) => Some(p.clone()),
+            Source::Video(_) => None,
+        };
+        let started = match opts.source {
+            Source::Video(frames) => {
+                start_presenter(&window, video, frames, events.clone(), redraw.clone())
+            }
+            Source::Pixels(p) => start_pixel_presenter(&window, p, redraw.clone()),
+        };
+        let presenter = match started {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::error!("Picture output not available: {e:#}");
+                el.exit();
+                return;
+            }
+        };
         self.state = Some(State {
             presenter,
             window,
@@ -214,6 +240,7 @@ impl ApplicationHandler for App {
             keyboard: opts.keyboard,
             modifiers: ModifiersState::empty(),
             swallowed: HashSet::new(),
+            pixels,
         });
     }
 
@@ -230,6 +257,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(_) => st.redraw.store(true, Ordering::Release),
             WindowEvent::CursorMoved { position, .. } => {
+                if let Some(p) = &st.pixels {
+                    st.video = p.size();
+                }
                 let (x, y) = st.normalize(position);
                 st.send(InputEvent::MouseMove { x, y });
             }
@@ -488,6 +518,35 @@ fn start_presenter(
         return Err(e);
     }
     Ok(presenter)
+}
+
+/// Show finished pixels: upload only what changed, then present.
+fn start_pixel_presenter(
+    window: &Arc<Window>,
+    pixels: Arc<Pixels>,
+    redraw: Arc<AtomicBool>,
+) -> Result<Presenter> {
+    use anyhow::Context;
+    // Created on the main thread, like the video renderer (see start_presenter).
+    let mut renderer = gpu::Renderer::new(window.clone()).context("Grafikausgabe")?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::Builder::new()
+        .name("pvnc-present".into())
+        .spawn(move || {
+            while !stopped.load(Ordering::Acquire) {
+                let changed = pixels.take(Duration::from_millis(30), |s, d| {
+                    renderer.upload_bgra(s.width, s.height, &s.data, [d.x, d.y, d.w, d.h]);
+                });
+                if changed || redraw.swap(false, Ordering::AcqRel) {
+                    renderer.render();
+                }
+            }
+        })?;
+    Ok(Presenter {
+        stop,
+        thread: Some(thread),
+    })
 }
 
 /// Whether an Annex-B access unit starts a new GOP (IDR slice or SPS present).

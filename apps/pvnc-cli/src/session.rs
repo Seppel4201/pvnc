@@ -151,7 +151,7 @@ pub fn view(rt: tokio::runtime::Runtime, ctx: Ctx, host: &str) -> Result<()> {
         title: format!("PVNC – {}", conn.name),
         video_width: conn.width,
         video_height: conn.height,
-        frames: frame_rx,
+        source: pvnc_viewer::Source::Video(frame_rx),
         events: Box::new(move |e| {
             let _ = ui_tx.send(e);
         }),

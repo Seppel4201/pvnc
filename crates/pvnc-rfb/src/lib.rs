@@ -1,0 +1,604 @@
+//! VNC (RFB, RFC 6143) client for the screen sharing that an operating system already
+//! has built in, so nothing of ours has to run on the target.
+//!
+//! The login uses the target's own account: Apple's security type 30 sends name and
+//! password encrypted (see [`auth`]). The client asks for a 32-bit BGRX pixel format and
+//! decodes ZRLE, CopyRect and Raw into a [`Framebuffer`].
+
+pub mod auth;
+pub mod keysym;
+mod zrle;
+
+use std::io::{self, BufReader, Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flate2::{Decompress, FlushDecompress};
+use num_bigint::BigUint;
+
+/// Port of a VNC server when none is given.
+pub const DEFAULT_PORT: u16 = 5900;
+
+const SEC_NONE: u8 = 1;
+const SEC_APPLE: u8 = 30;
+
+const ENC_RAW: i32 = 0;
+const ENC_COPYRECT: i32 = 1;
+const ENC_ZRLE: i32 = 16;
+const ENC_DESKTOP_SIZE: i32 = -223;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtocolError {
+    #[error("picture data ends early")]
+    Truncated,
+    #[error("colour index outside the palette")]
+    BadPalette,
+    #[error("unknown ZRLE tile type {0}")]
+    BadSubencoding(u8),
+    #[error("unknown picture encoding {0}")]
+    BadEncoding(i32),
+    #[error("picture area outside the screen")]
+    OutOfBounds,
+    #[error("unknown message {0} from the server")]
+    BadMessage(u8),
+    #[error("ZRLE data cannot be unpacked")]
+    Inflate,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("The target is not a VNC server (answer: {0:?})")]
+    NotRfb(String),
+    #[error("Login refused: wrong user name or password ({0})")]
+    Rejected(String),
+    #[error(
+        "The target offers no login with user name and password (offered: {0:?}). \
+         On a Mac: System Settings > General > Sharing > turn on Screen Sharing."
+    )]
+    NoSupportedSecurity(Vec<u8>),
+    #[error("The target refuses the connection: {0}")]
+    Refused(String),
+    #[error(transparent)]
+    Credentials(#[from] auth::CredentialError),
+    #[error("Protocol error: {0}")]
+    Protocol(#[from] ProtocolError),
+}
+
+/// A rectangle in framebuffer pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl Rect {
+    pub fn is_empty(&self) -> bool {
+        self.w == 0 || self.h == 0
+    }
+
+    /// The smallest rectangle containing both.
+    pub fn union(self, o: Rect) -> Rect {
+        if self.is_empty() {
+            return o;
+        }
+        if o.is_empty() {
+            return self;
+        }
+        let x0 = self.x.min(o.x);
+        let y0 = self.y.min(o.y);
+        let x1 = (self.x + self.w).max(o.x + o.w);
+        let y1 = (self.y + self.h).max(o.y + o.h);
+        Rect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        }
+    }
+}
+
+/// The remote screen, 4 bytes per pixel: blue, green, red, 255.
+pub struct Framebuffer {
+    width: usize,
+    height: usize,
+    data: Vec<u8>,
+}
+
+impl Framebuffer {
+    pub fn new(width: u16, height: u16) -> Self {
+        let (width, height) = (width as usize, height as usize);
+        Self {
+            width,
+            height,
+            data: [0, 0, 0, 255].repeat(width * height),
+        }
+    }
+
+    pub fn width(&self) -> u16 {
+        self.width as u16
+    }
+
+    pub fn height(&self) -> u16 {
+        self.height as u16
+    }
+
+    /// All pixels, row by row, `width * 4` bytes per row.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * self.width + x) * 4;
+        self.data[i..i + 4].try_into().unwrap()
+    }
+
+    fn put(&mut self, x: usize, y: usize, p: [u8; 4]) {
+        let i = (y * self.width + x) * 4;
+        self.data[i..i + 4].copy_from_slice(&p);
+    }
+
+    fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, p: [u8; 4]) {
+        for row in y..y + h {
+            let start = (row * self.width + x) * 4;
+            for px in self.data[start..start + w * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&p);
+            }
+        }
+    }
+
+    fn contains(&self, r: Rect) -> bool {
+        r.x as usize + r.w as usize <= self.width && r.y as usize + r.h as usize <= self.height
+    }
+
+    fn copy_rect(&mut self, src_x: usize, src_y: usize, r: Rect) {
+        let (w, h) = (r.w as usize, r.h as usize);
+        let mut tmp = Vec::with_capacity(w * h * 4);
+        for row in src_y..src_y + h {
+            let s = (row * self.width + src_x) * 4;
+            tmp.extend_from_slice(&self.data[s..s + w * 4]);
+        }
+        for (i, row) in (r.y as usize..r.y as usize + h).enumerate() {
+            let d = (row * self.width + r.x as usize) * 4;
+            self.data[d..d + w * 4].copy_from_slice(&tmp[i * w * 4..(i + 1) * w * 4]);
+        }
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        *self = Framebuffer::new(width, height);
+    }
+}
+
+/// Sends keyboard and mouse input to the server. Cheap to clone; usable from any thread.
+#[derive(Clone)]
+pub struct Input {
+    stream: Arc<Mutex<TcpStream>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Input {
+    pub fn key(&self, keysym: u32, down: bool) -> io::Result<()> {
+        let mut m = [4, down as u8, 0, 0, 0, 0, 0, 0];
+        m[4..].copy_from_slice(&keysym.to_be_bytes());
+        self.send(&m)
+    }
+
+    /// Pointer position in framebuffer pixels; `buttons` bit 0 = left, 1 = middle,
+    /// 2 = right, 3/4 = wheel up/down, 5/6 = wheel left/right.
+    pub fn pointer(&self, buttons: u8, x: u16, y: u16) -> io::Result<()> {
+        let mut m = [5, buttons, 0, 0, 0, 0];
+        m[2..4].copy_from_slice(&x.to_be_bytes());
+        m[4..6].copy_from_slice(&y.to_be_bytes());
+        self.send(&m)
+    }
+
+    fn request(&self, incremental: bool, w: u16, h: u16) -> io::Result<()> {
+        let mut m = [3, incremental as u8, 0, 0, 0, 0, 0, 0, 0, 0];
+        m[6..8].copy_from_slice(&w.to_be_bytes());
+        m[8..10].copy_from_slice(&h.to_be_bytes());
+        self.send(&m)
+    }
+
+    fn send(&self, m: &[u8]) -> io::Result<()> {
+        self.stream.lock().unwrap().write_all(m)
+    }
+
+    /// End the session: the reading side returns without an error.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let _ = self.stream.lock().unwrap().shutdown(Shutdown::Both);
+    }
+}
+
+/// What changed with one framebuffer update.
+pub struct Update<'a> {
+    pub fb: &'a Framebuffer,
+    pub damage: Rect,
+    /// The screen size changed; `fb` has the new size and is completely new.
+    pub resized: bool,
+}
+
+/// Counts the bytes read, for the bandwidth display.
+struct Counting<R> {
+    inner: R,
+    count: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.count.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+/// A logged-in session.
+pub struct Connection {
+    reader: Counting<BufReader<TcpStream>>,
+    input: Input,
+    name: String,
+    fb: Framebuffer,
+    inflate: Decompress,
+    zbuf: Vec<u8>,
+}
+
+/// Connect to `addr` ("host" or "host:port") and log in with the target's account.
+pub fn connect(
+    addr: &str,
+    username: &str,
+    password: &str,
+    timeout: Duration,
+) -> Result<Connection, Error> {
+    let stream = open(addr, timeout)?;
+    handshake(stream, username, password, timeout)
+}
+
+fn open(addr: &str, timeout: Duration) -> Result<TcpStream, Error> {
+    let targets: Vec<std::net::SocketAddr> = target(addr).to_socket_addrs()?.collect();
+    let mut last = None;
+    for sa in targets {
+        match TcpStream::connect_timeout(&sa, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last
+        .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "address not found"))
+        .into())
+}
+
+/// "192.168.1.5", "mac.local:5901", "[fe80::1]:5900", "fe80::1" -> "host:port".
+fn target(addr: &str) -> String {
+    let addr = addr.trim();
+    if addr.parse::<std::net::SocketAddr>().is_ok() {
+        return addr.to_string();
+    }
+    if let Ok(ip) = addr.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        return std::net::SocketAddr::new(ip, DEFAULT_PORT).to_string();
+    }
+    match addr.rsplit_once(':') {
+        Some((_, port)) if port.parse::<u16>().is_ok() => addr.to_string(),
+        _ => format!("{addr}:{DEFAULT_PORT}"),
+    }
+}
+
+fn handshake(
+    stream: TcpStream,
+    username: &str,
+    password: &str,
+    timeout: Duration,
+) -> Result<Connection, Error> {
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(timeout))?;
+    let writer = stream.try_clone()?;
+    let mut r = BufReader::new(stream);
+    let mut w = writer.try_clone()?;
+
+    let mut version = [0u8; 12];
+    r.read_exact(&mut version)?;
+    let minor = parse_version(&version)
+        .ok_or_else(|| Error::NotRfb(String::from_utf8_lossy(&version).into_owned()))?;
+    if minor < 7 {
+        // 3.3 lets the server pick the login; it never picks Apple's.
+        return Err(Error::NoSupportedSecurity(vec![]));
+    }
+    w.write_all(b"RFB 003.008\n")?;
+
+    let n = read_u8(&mut r)?;
+    if n == 0 {
+        return Err(Error::Refused(read_string(&mut r)?));
+    }
+    let mut offered = vec![0u8; n as usize];
+    r.read_exact(&mut offered)?;
+    let chosen = if offered.contains(&SEC_APPLE) {
+        SEC_APPLE
+    } else if offered.contains(&SEC_NONE) {
+        SEC_NONE
+    } else {
+        return Err(Error::NoSupportedSecurity(offered));
+    };
+    tracing::debug!(?offered, chosen, "VNC security types");
+    w.write_all(&[chosen])?;
+
+    if chosen == SEC_APPLE {
+        let generator = read_u16(&mut r)?;
+        let key_len = read_u16(&mut r)? as usize;
+        if !(16..=1024).contains(&key_len) {
+            return Err(ProtocolError::Truncated.into());
+        }
+        let mut prime = vec![0u8; key_len];
+        r.read_exact(&mut prime)?;
+        let mut public = vec![0u8; key_len];
+        r.read_exact(&mut public)?;
+        let params = auth::DhParams {
+            generator: BigUint::from(generator),
+            prime: BigUint::from_bytes_be(&prime),
+            server_public: BigUint::from_bytes_be(&public),
+            key_len,
+        };
+        let answer = auth::respond(&params, username, password, &mut rand::thread_rng())?;
+        w.write_all(&answer)?;
+    }
+
+    if read_u32(&mut r)? != 0 {
+        let reason = read_string(&mut r).unwrap_or_default();
+        return Err(Error::Rejected(reason));
+    }
+
+    // Shared: other viewers (and the person at the Mac) stay connected.
+    w.write_all(&[1])?;
+    let width = read_u16(&mut r)?;
+    let height = read_u16(&mut r)?;
+    let mut server_format = [0u8; 16];
+    r.read_exact(&mut server_format)?;
+    let name = read_string(&mut r)?;
+    tracing::info!(name, width, height, "VNC connected");
+
+    // 32 bit, depth 24, little endian, true colour, red at bit 16: B, G, R, X in memory.
+    w.write_all(&[
+        0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0,
+    ])?;
+    let encodings = [ENC_ZRLE, ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE];
+    let mut m = vec![2, 0];
+    m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
+    for e in encodings {
+        m.extend_from_slice(&e.to_be_bytes());
+    }
+    w.write_all(&m)?;
+
+    // From now on the screen may stay still for a long time.
+    r.get_ref().set_read_timeout(None)?;
+    let input = Input {
+        stream: Arc::new(Mutex::new(writer)),
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    input.request(false, width, height)?;
+    Ok(Connection {
+        reader: Counting {
+            inner: r,
+            count: Arc::default(),
+        },
+        input,
+        name,
+        fb: Framebuffer::new(width, height),
+        inflate: Decompress::new(true),
+        zbuf: Vec::new(),
+    })
+}
+
+/// "RFB 003.008\n" -> 8. Apple answers 3.889.
+fn parse_version(v: &[u8; 12]) -> Option<u32> {
+    let s = std::str::from_utf8(v).ok()?;
+    let rest = s.strip_prefix("RFB ")?.strip_suffix('\n')?;
+    let (major, minor) = rest.split_once('.')?;
+    (major.parse::<u32>().ok()? == 3).then_some(())?;
+    minor.parse().ok()
+}
+
+impl Connection {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn width(&self) -> u16 {
+        self.fb.width()
+    }
+
+    pub fn height(&self) -> u16 {
+        self.fb.height()
+    }
+
+    pub fn input(&self) -> Input {
+        self.input.clone()
+    }
+
+    /// Total bytes received so far.
+    pub fn bytes_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.reader.count.clone()
+    }
+
+    /// Receive screen updates until the server or [`Input::close`] ends the session, or
+    /// `on_update` returns false.
+    pub fn run(mut self, mut on_update: impl FnMut(Update) -> bool) -> Result<(), Error> {
+        let closed = self.input.closed.clone();
+        match self.run_inner(&mut on_update) {
+            Err(Error::Io(_)) if closed.load(Ordering::Acquire) => Ok(()),
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+            other => other,
+        }
+    }
+
+    fn run_inner(&mut self, on_update: &mut impl FnMut(Update) -> bool) -> Result<(), Error> {
+        loop {
+            match read_u8(&mut self.reader)? {
+                0 => {
+                    let (damage, resized) = self.framebuffer_update()?;
+                    let go_on = on_update(Update {
+                        fb: &self.fb,
+                        damage,
+                        resized,
+                    });
+                    if !go_on {
+                        self.input.close();
+                        return Ok(());
+                    }
+                }
+                1 => {
+                    // Colour map: not used with true colour.
+                    let mut h = [0u8; 5];
+                    self.reader.read_exact(&mut h)?;
+                    let n = u16::from_be_bytes([h[3], h[4]]) as usize;
+                    skip(&mut self.reader, n * 6)?;
+                }
+                2 => {} // Bell
+                3 => {
+                    // Clipboard text from the server (not used yet).
+                    skip(&mut self.reader, 3)?;
+                    let n = read_u32(&mut self.reader)? as usize;
+                    skip(&mut self.reader, n)?;
+                }
+                t => return Err(ProtocolError::BadMessage(t).into()),
+            }
+        }
+    }
+
+    fn framebuffer_update(&mut self) -> Result<(Rect, bool), Error> {
+        skip(&mut self.reader, 1)?;
+        let n = read_u16(&mut self.reader)?;
+        // Ask for the next update right away, so the server can prepare it while this
+        // one is decoded and shown.
+        self.input
+            .request(true, self.fb.width(), self.fb.height())?;
+        let mut damage = Rect::default();
+        let mut resized = false;
+        for _ in 0..n {
+            let r = Rect {
+                x: read_u16(&mut self.reader)?,
+                y: read_u16(&mut self.reader)?,
+                w: read_u16(&mut self.reader)?,
+                h: read_u16(&mut self.reader)?,
+            };
+            let enc = read_u32(&mut self.reader)? as i32;
+            if enc == ENC_DESKTOP_SIZE {
+                self.fb.resize(r.w, r.h);
+                resized = true;
+                damage = Rect {
+                    x: 0,
+                    y: 0,
+                    w: r.w,
+                    h: r.h,
+                };
+                self.input.request(false, r.w, r.h)?;
+                continue;
+            }
+            if !self.fb.contains(r) {
+                return Err(ProtocolError::OutOfBounds.into());
+            }
+            self.rect(r, enc)?;
+            damage = damage.union(r);
+        }
+        Ok((damage, resized))
+    }
+
+    fn rect(&mut self, r: Rect, enc: i32) -> Result<(), Error> {
+        let (x, y, w, h) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
+        match enc {
+            ENC_RAW => {
+                let mut row = vec![0u8; w * 4];
+                for line in y..y + h {
+                    self.reader.read_exact(&mut row)?;
+                    for (i, px) in row.chunks_exact(4).enumerate() {
+                        self.fb.put(x + i, line, [px[0], px[1], px[2], 255]);
+                    }
+                }
+            }
+            ENC_COPYRECT => {
+                let sx = read_u16(&mut self.reader)?;
+                let sy = read_u16(&mut self.reader)?;
+                let src = Rect { x: sx, y: sy, ..r };
+                if !self.fb.contains(src) {
+                    return Err(ProtocolError::OutOfBounds.into());
+                }
+                self.fb.copy_rect(sx as usize, sy as usize, r);
+            }
+            ENC_ZRLE => {
+                let len = read_u32(&mut self.reader)? as usize;
+                let mut compressed = vec![0u8; len];
+                self.reader.read_exact(&mut compressed)?;
+                self.inflate(&compressed)?;
+                zrle::decode(&self.zbuf, &mut self.fb, x, y, w, h)?;
+            }
+            other => return Err(ProtocolError::BadEncoding(other).into()),
+        }
+        Ok(())
+    }
+
+    /// Unpack one ZRLE rectangle. All rectangles share one zlib stream.
+    fn inflate(&mut self, mut input: &[u8]) -> Result<(), ProtocolError> {
+        self.zbuf.clear();
+        loop {
+            if self.zbuf.capacity() - self.zbuf.len() < 64 * 1024 {
+                self.zbuf.reserve(256 * 1024);
+            }
+            let (in0, out0) = (self.inflate.total_in(), self.zbuf.len());
+            self.inflate
+                .decompress_vec(input, &mut self.zbuf, FlushDecompress::Sync)
+                .map_err(|_| ProtocolError::Inflate)?;
+            let used = (self.inflate.total_in() - in0) as usize;
+            input = &input[used..];
+            let full = self.zbuf.len() == self.zbuf.capacity();
+            if input.is_empty() && !full {
+                return Ok(());
+            }
+            if used == 0 && self.zbuf.len() == out0 {
+                return Err(ProtocolError::Inflate);
+            }
+        }
+    }
+}
+
+fn read_u8(r: &mut impl Read) -> io::Result<u8> {
+    let mut b = [0u8; 1];
+    r.read_exact(&mut b)?;
+    Ok(b[0])
+}
+
+fn read_u16(r: &mut impl Read) -> io::Result<u16> {
+    let mut b = [0u8; 2];
+    r.read_exact(&mut b)?;
+    Ok(u16::from_be_bytes(b))
+}
+
+fn read_u32(r: &mut impl Read) -> io::Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_be_bytes(b))
+}
+
+fn read_string(r: &mut impl Read) -> io::Result<String> {
+    let n = read_u32(r)? as usize;
+    if n > 1 << 20 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "text too long"));
+    }
+    let mut b = vec![0u8; n];
+    r.read_exact(&mut b)?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
+fn skip(r: &mut impl Read, n: usize) -> io::Result<()> {
+    io::copy(&mut r.take(n as u64), &mut io::sink()).and_then(|got| {
+        if got as usize == n {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::UnexpectedEof.into())
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;
