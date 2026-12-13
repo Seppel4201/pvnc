@@ -1,7 +1,20 @@
 # PVNC
 
 Schneller, sicherer Remote-Desktop für macOS und Windows. Gedacht für das lokale Netz:
-keine Portfreigaben, kein Server, kein Abo.
+keine Portfreigaben, kein Server, kein Abo. Ein einziges Programm, WireGuard ist eingebaut:
+keine zusätzliche VPN-App, keine Treiber, keine Installation.
+
+*Fast, secure remote desktop for macOS and Windows on your local network. One standalone
+binary with WireGuard built in; no port forwarding, no server, no account. GPL-3.0.*
+
+## Download
+
+Fertige Programme gibt es unter [Releases](../../releases): `pvnc-windows-x64.zip` und
+`pvnc-macos-arm64.zip`. Entpacken und `pvnc` bzw. `pvnc.exe` starten (Doppelklick öffnet
+ein Menü).
+
+macOS: Die Datei ist (noch) nicht von Apple signiert. Beim ersten Start daher im Finder
+Rechtsklick > Öffnen, oder im Terminal `xattr -d com.apple.quarantine pvnc` ausführen.
 
 **Status:** Kern fertig (Protokoll, WireGuard-Transport, Kopplung, LAN-Suche).
 macOS: Host (Bildschirmaufnahme, Hardware-Encoding, Maus/Tastatur) und Viewer-Fenster
@@ -91,4 +104,11 @@ Siehe [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
 | `pvnc-viewer` | Viewer-Fenster: Anzeige und Erfassung von Maus/Tastatur |
 | `pvnc-cli` | `pvnc`: Host und Viewer in einem Programm |
 
-Lizenz: MPL-2.0
+## Lizenz
+
+PVNC steht unter der [GNU General Public License v3.0 oder später](LICENSE)
+(GPL-3.0-or-later). Du darfst es frei nutzen, verändern und weitergeben. Weitergegebene,
+auch veränderte Versionen müssen ebenfalls unter der GPL quelloffen sein.
+
+Eingebaute Bibliotheken: u. a. [GotaTun](https://github.com/mullvad/gotatun) (WireGuard,
+BSD-3-Clause) sowie Rust-Crates unter MIT/Apache-2.0 und verwandten Lizenzen.
