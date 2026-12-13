@@ -82,6 +82,10 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await?;
+        // Log GPU validation errors instead of panicking the presenter thread.
+        device.on_uncaptured_error(std::sync::Arc::new(|e| {
+            tracing::error!("GPU-Fehler: {e}");
+        }));
 
         let caps = surface.get_capabilities(&adapter);
         // The shader outputs gamma-encoded values already: avoid an sRGB surface.

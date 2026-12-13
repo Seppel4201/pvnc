@@ -158,13 +158,22 @@ pub fn view(rt: tokio::runtime::Runtime, ctx: Ctx, host: &str) -> Result<()> {
         }),
         stats: stats.clone(),
     };
-    let session = rt.spawn(run_session(conn, Some(frame_tx), Some(ui_rx), stats, None));
+    let session = rt.spawn(async move {
+        let res = run_session(conn, Some(frame_tx), Some(ui_rx), stats.clone(), None).await;
+        // Closes the window if the session ends on its own (error, host gone).
+        stats.lock().ended = true;
+        res
+    });
     let res = pvnc_viewer::run(opts);
     // Give the session a moment to send "Bye".
-    rt.block_on(async {
-        let _ = tokio::time::timeout(Duration::from_millis(300), session).await;
-    });
-    res
+    let session_res =
+        rt.block_on(async { tokio::time::timeout(Duration::from_millis(300), session).await });
+    res?;
+    match session_res {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Headless connection that prints stats once per second.
@@ -249,7 +258,7 @@ async fn run_session(
                         s.lost, s.skipped
                     );
                 }
-                *stats.lock() = Stats { fps: n_frames, mbit, rtt_ms: rtt, lost: s.lost };
+                *stats.lock() = Stats { fps: n_frames, mbit, rtt_ms: rtt, lost: s.lost, ended: false };
                 n_frames = 0;
                 bytes = 0;
                 rtts.clear();

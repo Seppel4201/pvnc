@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pvnc_proto::InputEvent;
@@ -42,6 +42,8 @@ pub struct Stats {
     pub mbit: f64,
     pub rtt_ms: f64,
     pub lost: u32,
+    /// Set by the session when it ends; the window then closes.
+    pub ended: bool,
 }
 
 pub struct ViewerOptions {
@@ -224,6 +226,10 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(st) = &mut self.state else { return };
+        if st.stats.lock().ended {
+            el.exit();
+            return;
+        }
         if st.last_title.elapsed() >= Duration::from_secs(1) {
             st.last_title = Instant::now();
             st.update_title();
@@ -269,18 +275,46 @@ fn start_presenter(
 #[cfg(windows)]
 use pvnc_media::windows::H264Decoder as Decoder;
 
-/// Placeholder until a decoder exists for this platform.
+/// No hardware decoder on this platform yet: every received frame is shown as a
+/// moving test pattern. This exercises the whole transport and GPU path (development aid).
 #[cfg(not(any(windows, target_os = "macos")))]
-struct Decoder;
+struct Decoder {
+    size: (u32, u32),
+    n: u32,
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 impl Decoder {
-    fn new(_: u32, _: u32) -> Result<Self> {
-        anyhow::bail!("Videodekodierung ist auf diesem Betriebssystem noch nicht umgesetzt")
+    fn new(width: u32, height: u32) -> Result<Self> {
+        tracing::warn!("kein Video-Decoder auf diesem System: zeige Testbild");
+        Ok(Self {
+            size: (width, height),
+            n: 0,
+        })
     }
 
     fn decode(&mut self, _: &[u8]) -> Result<Vec<pvnc_media::Nv12Frame>> {
-        Ok(Vec::new())
+        let (w, h) = self.size;
+        self.n = self.n.wrapping_add(4);
+        let mut data = vec![0u8; (w * h + w * h.div_ceil(2)) as usize];
+        let (y, uv) = data.split_at_mut((w * h) as usize);
+        for row in 0..h {
+            for col in 0..w {
+                y[(row * w + col) as usize] = (16 + (col + self.n) * 219 / w.max(1) % 220) as u8;
+            }
+        }
+        for (i, px) in uv.chunks_exact_mut(2).enumerate() {
+            let band = (i as u32 % (w / 2).max(1)) * 8 / (w / 2).max(1);
+            px[0] = (64 + band * 16) as u8;
+            px[1] = (192 - band * 16) as u8;
+        }
+        Ok(vec![pvnc_media::Nv12Frame {
+            width: w,
+            height: h,
+            pitch: w,
+            coded_height: h,
+            data,
+        }])
     }
 }
 
@@ -294,17 +328,12 @@ fn start_presenter(
 ) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
     let mut decoder = Decoder::new(video.0, video.1)?;
-    let window = window.clone();
+    // The surface must be created on the main thread: Windows (winit) refuses to hand out
+    // the window handle anywhere else. The finished renderer then moves to its own thread.
+    let mut renderer = gpu::Renderer::new(window.clone()).context("Grafikausgabe")?;
     std::thread::Builder::new()
         .name("pvnc-present".into())
         .spawn(move || {
-            let mut renderer = match gpu::Renderer::new(window) {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::error!("Grafikausgabe nicht verfügbar: {e:#}");
-                    return;
-                }
-            };
             let mut ok = true;
             loop {
                 match frames.recv_timeout(Duration::from_millis(30)) {
