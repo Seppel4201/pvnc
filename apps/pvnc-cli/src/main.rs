@@ -1,23 +1,22 @@
-//! `pvnc` command line tool.
-//!
-//! Until the native capture/encoder layers land, `host --bench` streams synthetic video
-//! frames of realistic size so the encrypted transport can be measured on a real LAN.
+//! `pvnc`: host and viewer in one binary.
 
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+mod gui;
+mod host;
+mod interactive;
+mod session;
+mod settings;
+
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use bytes::Bytes;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use pvnc_discovery::{Advertiser, DiscoveredHost};
-use pvnc_net::{Endpoint, Event, Identity, PeerKey, fingerprint};
-use pvnc_pair::{PairingCode, TrustStore, TrustedDevice, load_or_create_identity};
-use pvnc_proto::message::Codec;
-use pvnc_proto::{Control, Datagram, Fragmenter, PROTOCOL_VERSION, Reassembler, ReassemblyEvent};
-use tokio::net::TcpListener;
+use pvnc_discovery::DiscoveredHost;
+use pvnc_net::{Identity, PeerKey, fingerprint};
+use pvnc_pair::{TrustStore, TrustedDevice, load_or_create_identity};
 
-const DEFAULT_PORT: u16 = 47500;
+pub const DEFAULT_PORT: u16 = 47500;
 
 #[derive(Parser)]
 #[command(
@@ -32,51 +31,76 @@ struct Cli {
     /// Gerätename (Standard: Rechnername)
     #[arg(long, global = true)]
     name: Option<String>,
+    /// Ohne Befehl startet ein geführter Modus (auch per Doppelklick).
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
     /// Eigene Geräte-ID anzeigen
     Id,
-    /// Dieses Gerät freigeben (Host)
+    /// Diesen Rechner freigeben, damit er ferngesteuert werden kann
     Host {
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
-        /// Kopplungscode anzeigen, damit sich ein neues Gerät koppeln kann
-        #[arg(long)]
-        pair: bool,
-        /// Synthetischen Videostream senden (Mbit/s), um das Netz zu messen
+        /// Statt des Bildschirms einen Test-Stream mit so vielen Mbit/s senden
         #[arg(long)]
         bench: Option<f64>,
         #[arg(long, default_value_t = 60)]
-        fps: u16,
+        fps: u32,
+        /// Bitrate in Mbit/s
+        #[arg(long, default_value_t = 20.0)]
+        bitrate: f64,
     },
     /// Hosts im lokalen Netz suchen
     Discover {
         #[arg(long, default_value_t = 2)]
         seconds: u64,
     },
-    /// Mit einem Host koppeln (Name aus `discover` oder IP:Port)
-    Pair { host: String, code: String },
-    /// Mit einem gekoppelten Host verbinden
+    /// Bei einem Host anmelden (Name aus `discover` oder IP[:Port])
+    ///
+    /// Mit Benutzername und Passwort des Host-Rechners. Das Passwort wird abgefragt.
+    Login {
+        host: String,
+        /// Benutzername auf dem Host-Rechner
+        #[arg(long, short)]
+        user: Option<String>,
+        /// Angemeldet bleiben (sonst gilt die Anmeldung nur für die nächste Sitzung)
+        #[arg(long)]
+        keep: bool,
+    },
+    /// Fenster öffnen und einen Host steuern (fragt bei Bedarf nach der Anmeldung)
+    View {
+        host: String,
+        /// Tastatur: text = Layout dieses Rechners (Standard), scancode = Layout des Hosts.
+        /// Wird gespeichert und gilt auch für spätere Verbindungen.
+        #[arg(long, value_enum)]
+        keyboard: Option<settings::Keyboard>,
+        /// Nicht nach der Anmeldung fragen (das Startfenster hat schon angemeldet)
+        #[arg(long, hide = true)]
+        logged_in: bool,
+    },
+    /// Verbindung ohne Fenster testen: misst fps, Datenrate, RTT und Verluste
     Connect {
         host: String,
         /// Messdauer in Sekunden (0 = bis Strg+C)
         #[arg(long, default_value_t = 0)]
         seconds: u64,
     },
-    /// Gekoppelte Geräte anzeigen
+    /// Bekannte Geräte anzeigen
     Devices,
-    /// Kopplung entfernen
-    Unpair { name: String },
+    /// Gerät vergessen (Anmeldung wird gelöscht)
+    #[command(alias = "unpair")]
+    Forget { name: String },
 }
 
-struct Ctx {
-    identity: Identity,
-    trust: TrustStore,
-    name: String,
+pub struct Ctx {
+    /// Config folder (identity, trusted devices, settings).
+    pub dir: std::path::PathBuf,
+    pub identity: Identity,
+    pub trust: TrustStore,
+    pub name: String,
 }
 
 fn load_ctx(cli: &Cli) -> Result<Ctx> {
@@ -88,28 +112,102 @@ fn load_ctx(cli: &Cli) -> Result<Ctx> {
             .to_path_buf(),
     };
     let identity = load_or_create_identity(&dir.join("identity.key"))?;
-    let trust = TrustStore::open(dir.join("trusted.json"))?;
+    let trust = TrustStore::open_in_dir(&dir)?;
     let name = cli.name.clone().unwrap_or_else(|| {
         let h = gethostname::gethostname().to_string_lossy().into_owned();
         h.trim_end_matches(".local").to_owned()
     });
     Ok(Ctx {
+        dir,
         identity,
         trust,
         name,
     })
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
     let cli = Cli::parse();
+    if cli.cmd.is_none() {
+        // Double-click: the start window. Without a display (SSH, server) the menu in
+        // the terminal takes over.
+        match start_window(&cli) {
+            Ok(()) => return Ok(()),
+            Err(e) => eprintln!("{e:#}\nWeiter im Terminal-Menü.\n"),
+        }
+        // Guided mode: keep the console open so errors stay readable.
+        if let Err(e) = guided(&cli) {
+            eprintln!("\nFehler: {e:#}");
+        }
+        interactive::pause();
+        return Ok(());
+    }
     let ctx = load_ctx(&cli)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     match cli.cmd {
+        // The window must own the main thread (macOS requirement).
+        Some(Cmd::View {
+            host,
+            keyboard,
+            logged_in,
+        }) => {
+            if let Some(k) = keyboard {
+                let mut s = settings::Settings::load(&ctx.dir);
+                s.keyboard = k;
+                s.save(&ctx.dir)?;
+            }
+            let host = if logged_in {
+                host
+            } else {
+                ensure_login_in_terminal(&rt, &ctx, &host, None)?
+            };
+            session::view(rt, ctx, &host)
+        }
+        Some(cmd) => rt.block_on(run(ctx, cmd)),
+        None => unreachable!("handled above"),
+    }
+}
+
+fn start_window(cli: &Cli) -> Result<()> {
+    let ctx = load_ctx(cli)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    #[cfg(windows)]
+    hide_own_console();
+    gui::run(rt, ctx)
+}
+
+/// Started by double-click, Windows opens a console just for us. Close it: the
+/// window is the interface. A console shared with a shell (started from cmd) stays.
+#[cfg(windows)]
+fn hide_own_console() {
+    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut pids = [0u32; 4];
+    let n = unsafe { GetConsoleProcessList(&mut pids) };
+    if n == 1 {
+        unsafe {
+            let _ = FreeConsole();
+        }
+    }
+}
+
+fn guided(cli: &Cli) -> Result<()> {
+    let ctx = load_ctx(cli)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    interactive::run(rt, ctx)
+}
+
+async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
+    match cmd {
         Cmd::Id => {
             println!("Name:        {}", ctx.name);
             println!("Fingerprint: {}", fingerprint(&ctx.identity.public_key()));
@@ -117,29 +215,35 @@ async fn main() -> Result<()> {
         }
         Cmd::Host {
             port,
-            pair,
             bench,
             fps,
-        } => host(ctx, port, pair, bench, fps).await,
+            bitrate,
+        } => {
+            host::run(
+                ctx,
+                host::Options {
+                    port,
+                    bench_mbit: bench,
+                    fps,
+                    bitrate_bps: (bitrate * 1e6) as u32,
+                },
+            )
+            .await
+        }
         Cmd::Discover { seconds } => {
             let hosts = discover(Duration::from_secs(seconds)).await?;
             if hosts.is_empty() {
                 println!("Keine Hosts gefunden.");
             }
             for h in hosts {
-                let paired = if ctx.trust.get(&h.key).is_some() {
-                    "gekoppelt"
-                } else {
-                    "neu"
-                };
-                let pairing = if h.pairing_open {
-                    ", Kopplung offen"
-                } else {
-                    ""
+                let state = match ctx.trust.get(&h.key) {
+                    Some(d) if !d.login_each_time => "angemeldet",
+                    Some(_) => "bekannt",
+                    None => "neu",
                 };
                 let addr = h.addrs.first().map(|a| a.to_string()).unwrap_or_default();
                 println!(
-                    "{:<24} {:<22} {} ({paired}{pairing})",
+                    "{:<24} {:<22} {} ({state})",
                     h.name,
                     addr,
                     fingerprint(&h.key)
@@ -147,8 +251,17 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Pair { host, code } => pair(ctx, &host, &code).await,
-        Cmd::Connect { host, seconds } => connect(ctx, &host, seconds).await,
+        Cmd::Login { host, user, keep } => {
+            let user = match user {
+                Some(u) => u,
+                None => tokio::task::spawn_blocking(|| ask_line("Benutzername: ")).await??,
+            };
+            let password = tokio::task::spawn_blocking(ask_password).await??;
+            let name = login_to(&ctx, &host, None, &user, &password, keep).await?;
+            println!("Verbinden mit: pvnc view \"{name}\"");
+            Ok(())
+        }
+        Cmd::Connect { host, seconds } => session::measure(ctx, &host, seconds).await,
         Cmd::Devices => {
             for d in ctx.trust.list() {
                 println!(
@@ -160,25 +273,26 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Unpair { name } => {
+        Cmd::Forget { name } => {
             let d = ctx
                 .trust
                 .find_by_name(&name)
                 .context("Gerät nicht gefunden")?;
             ctx.trust
                 .remove(&d.key().context("ungültiger Schlüssel")?)?;
-            println!("Kopplung mit {} entfernt.", d.name);
+            println!("„{}“ vergessen.", d.name);
             Ok(())
         }
+        Cmd::View { .. } => unreachable!("handled in main"),
     }
 }
 
-async fn discover(wait: Duration) -> Result<Vec<DiscoveredHost>> {
+pub async fn discover(wait: Duration) -> Result<Vec<DiscoveredHost>> {
     tokio::task::spawn_blocking(move || pvnc_discovery::browse(wait)).await?
 }
 
-/// Resolve "name" (via mDNS) or "ip:port" / "ip" to an address.
-async fn resolve(host: &str, expected_key: Option<PeerKey>) -> Result<SocketAddr> {
+/// Resolve a name (via mDNS) or "ip:port" / "ip" to an address.
+pub async fn resolve(host: &str, expected_key: Option<PeerKey>) -> Result<SocketAddr> {
     if let Ok(a) = host.parse::<SocketAddr>() {
         return Ok(a);
     }
@@ -194,289 +308,107 @@ async fn resolve(host: &str, expected_key: Option<PeerKey>) -> Result<SocketAddr
     found.addrs.first().copied().context("Host ohne Adresse")
 }
 
-async fn host(ctx: Ctx, port: u16, pair: bool, bench: Option<f64>, fps: u16) -> Result<()> {
-    let bind = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port);
-    let bind = match std::net::UdpSocket::bind(bind) {
-        Ok(_) => bind, // dual-stack available
-        Err(_) => SocketAddr::from(([0, 0, 0, 0], port)),
-    };
-    let my_key = ctx.identity.public_key();
-    let (endpoint, mut events) =
-        Endpoint::bind(bind, ctx.identity.clone(), ctx.trust.clone()).await?;
-    let _adv = Advertiser::start(&ctx.name, port, &my_key, pair)
-        .map_err(|e| tracing::warn!("mDNS nicht verfügbar: {e:#}"))
-        .ok();
-
-    println!("PVNC-Host „{}“ läuft auf Port {port}", ctx.name);
-    println!("Fingerprint: {}", fingerprint(&my_key));
-
-    if pair {
-        let code = PairingCode::generate();
-        let listener = TcpListener::bind(SocketAddr::new(bind.ip(), port)).await?;
-        println!("\nKopplungscode: {code}   (gültig 5 Minuten)\n");
-        let trust = ctx.trust.clone();
-        let name = ctx.name.clone();
-        tokio::spawn(async move {
-            let res = tokio::time::timeout(
-                Duration::from_secs(300),
-                pvnc_pair::serve_pairing(&listener, &code, &my_key, &name),
-            )
-            .await;
-            match res {
-                Ok(Ok(dev)) => {
-                    let mut t = TrustedDevice::new(&dev.name, &dev.key);
-                    t.last_addr = Some(dev.addr.ip().to_string());
-                    match trust.add(t) {
-                        Ok(()) => {
-                            println!("Gekoppelt mit „{}“ ({})", dev.name, fingerprint(&dev.key))
-                        }
-                        Err(e) => eprintln!("Speichern fehlgeschlagen: {e:#}"),
-                    }
-                }
-                Ok(Err(e)) => eprintln!("Kopplung fehlgeschlagen: {e:#}"),
-                Err(_) => println!("Kopplungsfenster abgelaufen."),
-            }
-        });
-    }
-
-    let mut streamer: Option<tokio::task::JoinHandle<()>> = None;
-    let keyframe = std::sync::Arc::new(tokio::sync::Notify::new());
-    while let Some(ev) = events.recv().await {
-        match ev {
-            Event::PeerUp(k) => {
-                let name = ctx.trust.get(&k).map(|d| d.name).unwrap_or_default();
-                println!("Verbunden: {name} ({})", fingerprint(&k));
-            }
-            Event::PeerDown(k) => println!("Getrennt: {}", fingerprint(&k)),
-            Event::Data { peer, payload } => match Datagram::decode(payload) {
-                Ok(Datagram::Control(Control::Hello {
-                    protocol,
-                    viewer_name,
-                    ..
-                })) => {
-                    if protocol != PROTOCOL_VERSION {
-                        tracing::warn!(protocol, "viewer speaks another protocol version");
-                    }
-                    println!("Sitzung gestartet von {viewer_name}");
-                    let info = Control::StreamInfo {
-                        codec: Codec::H264,
-                        width: 1920,
-                        height: 1080,
-                        fps,
-                        display_id: 0,
-                    };
-                    endpoint
-                        .send(&peer, &Datagram::Control(info).encode())
-                        .await?;
-                    if let Some(mbit) = bench {
-                        if let Some(s) = streamer.take() {
-                            s.abort();
-                        }
-                        streamer = Some(tokio::spawn(synthetic_stream(
-                            endpoint.clone(),
-                            peer,
-                            mbit,
-                            fps,
-                            keyframe.clone(),
-                        )));
-                    }
-                }
-                Ok(Datagram::Control(Control::Ping { id, sent_us })) => {
-                    endpoint
-                        .send(
-                            &peer,
-                            &Datagram::Control(Control::Pong { id, sent_us }).encode(),
-                        )
-                        .await?;
-                }
-                Ok(Datagram::Control(Control::RequestKeyframe)) => keyframe.notify_one(),
-                Ok(Datagram::Control(Control::Bye)) => {
-                    println!("Sitzung beendet");
-                    if let Some(s) = streamer.take() {
-                        s.abort();
-                    }
-                }
-                Ok(other) => tracing::debug!(?other, "unhandled"),
-                Err(e) => tracing::debug!(?e, "bad datagram"),
-            },
-        }
-    }
-    Ok(())
-}
-
-/// Sends frames sized like a real low-latency H.264 stream at `mbit` Mbit/s.
-async fn synthetic_stream(
-    ep: Endpoint,
-    peer: PeerKey,
-    mbit: f64,
-    fps: u16,
-    keyframe: std::sync::Arc<tokio::sync::Notify>,
-) {
-    let mut frag = Fragmenter::new();
-    let frame_bytes = (mbit * 1_000_000.0 / 8.0 / fps as f64) as usize;
-    let p_frame = Bytes::from(vec![0x5Au8; frame_bytes.max(64)]);
-    let i_frame = Bytes::from(vec![0xA5u8; (frame_bytes * 4).max(256)]);
-    let start = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_secs_f64(1.0 / fps as f64));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut send_key = true;
-    loop {
-        tick.tick().await;
-        if !send_key {
-            send_key = tokio::time::timeout(Duration::ZERO, keyframe.notified())
-                .await
-                .is_ok();
-        }
-        let data = if send_key { &i_frame } else { &p_frame };
-        let pts = start.elapsed().as_micros() as u64;
-        let (_, dgrams) = frag.fragment(data, send_key, pts);
-        send_key = false;
-        for d in dgrams {
-            if ep.send(&peer, &d).await.is_err() {
-                return;
-            }
-        }
-    }
-}
-
-async fn pair(ctx: Ctx, host: &str, code: &str) -> Result<()> {
-    let code = PairingCode::parse(code)?;
-    let addr = resolve(host, None).await?;
-    let dev = pvnc_pair::pair_with_host(addr, &code, &ctx.identity.public_key(), &ctx.name).await?;
-    let mut t = TrustedDevice::new(&dev.name, &dev.key);
+/// Log in to `host` with an account of the host computer and remember the host.
+/// `expected` is the key the host is known by (from the device list or the scan); the
+/// password is only sent to a host with that key. Returns the host's name.
+pub async fn login_to(
+    ctx: &Ctx,
+    host: &str,
+    expected: Option<PeerKey>,
+    user: &str,
+    password: &str,
+    keep: bool,
+) -> Result<String> {
+    let addr = resolve(host, expected).await?;
+    let trust = ctx.trust.clone();
+    let check = |info: &pvnc_pair::HostInfo| check_host(&trust, expected, info);
+    let info =
+        pvnc_pair::login(addr, &ctx.identity, &ctx.name, user, password, keep, check).await?;
+    let mut t = TrustedDevice::new(&info.name, &info.key);
     t.last_addr = Some(addr.to_string());
+    t.login_each_time = !keep;
+    t.user = Some(user.to_owned());
     ctx.trust.add(t)?;
     println!(
-        "Gekoppelt mit „{}“ ({}). Verbinden mit: pvnc connect \"{}\"",
-        dev.name,
-        fingerprint(&dev.key),
-        dev.name
+        "Angemeldet bei „{}“ ({}).",
+        info.name,
+        fingerprint(&info.key)
     );
-    Ok(())
+    Ok(info.name)
 }
 
-async fn connect(ctx: Ctx, host: &str, seconds: u64) -> Result<()> {
-    let device = ctx.trust.find_by_name(host).or_else(|| {
-        ctx.trust
-            .list()
-            .into_iter()
-            .find(|d| d.last_addr.as_deref() == Some(host))
-    });
-    let Some(device) = device else {
-        bail!("„{host}“ ist nicht gekoppelt. Erst `pvnc pair` ausführen.")
-    };
-    let key = device.key().context("ungültiger Schlüssel")?;
-    let addr = match resolve(&device.name, Some(key)).await {
-        Ok(a) => a,
-        Err(_) => {
-            resolve(
-                device
-                    .last_addr
-                    .as_deref()
-                    .context("keine bekannte Adresse")?,
-                None,
-            )
-            .await?
-        }
-    };
-
-    let bind: SocketAddr = if addr.is_ipv4() {
-        "0.0.0.0:0".parse()?
-    } else {
-        "[::]:0".parse()?
-    };
-    let trust = ctx.trust.clone();
-    let (ep, mut events) = Endpoint::bind(bind, ctx.identity.clone(), move |k: &PeerKey| {
-        trust.get(k).is_some()
-    })
-    .await?;
-    let t0 = Instant::now();
-    ep.connect(addr, key, Duration::from_secs(5)).await?;
-    println!(
-        "WireGuard-Verbindung zu „{}“ ({addr}) in {:.1} ms",
-        device.name,
-        t0.elapsed().as_secs_f64() * 1000.0
-    );
-    let _ = ctx.trust.set_last_addr(&key, &addr.to_string());
-
-    let hello = Control::Hello {
-        protocol: PROTOCOL_VERSION,
-        viewer_name: ctx.name.clone(),
-        max_width: 3840,
-        max_height: 2160,
-    };
-    ep.send(&key, &Datagram::Control(hello).encode()).await?;
-
-    let start = Instant::now();
-    let mut reasm = Reassembler::default();
-    let mut out = Vec::new();
-    let mut ping_id = 0u32;
-    let mut ping = tokio::time::interval(Duration::from_millis(250));
-    let mut report = tokio::time::interval(Duration::from_secs(1));
-    report.tick().await;
-    let mut poll = tokio::time::interval(Duration::from_millis(10));
-    let (mut frames, mut bytes, mut rtts) = (0u32, 0usize, Vec::<f64>::new());
-    let mut last_rx = Instant::now();
-    let deadline = (seconds > 0).then(|| start + Duration::from_secs(seconds));
-
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
-            _ = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => break,
-            _ = ping.tick() => {
-                ping_id += 1;
-                let p = Control::Ping { id: ping_id, sent_us: start.elapsed().as_micros() as u64 };
-                ep.send(&key, &Datagram::Control(p).encode()).await?;
-                if last_rx.elapsed() > Duration::from_secs(3) {
-                    bail!("Verbindung verloren");
-                }
-            }
-            _ = poll.tick() => {
-                reasm.poll(Instant::now(), &mut out);
-            }
-            _ = report.tick() => {
-                let rtt = if rtts.is_empty() { f64::NAN } else { rtts.iter().sum::<f64>() / rtts.len() as f64 };
-                let s = reasm.stats;
-                println!(
-                    "{frames:>3} fps  {:>6.1} Mbit/s  RTT {rtt:>5.2} ms  verloren {}  übersprungen {}",
-                    bytes as f64 * 8.0 / 1e6, s.lost, s.skipped
-                );
-                frames = 0; bytes = 0; rtts.clear();
-            }
-            ev = events.recv() => {
-                let Some(ev) = ev else { break };
-                let Event::Data { payload, .. } = ev else { continue };
-                last_rx = Instant::now();
-                bytes += payload.len();
-                match Datagram::decode(payload) {
-                    Ok(Datagram::Video(f)) => reasm.push(f, Instant::now(), &mut out),
-                    Ok(Datagram::Control(Control::Pong { sent_us, .. })) => {
-                        rtts.push((start.elapsed().as_micros() as u64 - sent_us) as f64 / 1000.0);
-                    }
-                    Ok(Datagram::Control(Control::StreamInfo { width, height, fps, codec, .. })) => {
-                        println!("Stream: {codec:?} {width}x{height} @ {fps} fps");
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for e in out.drain(..) {
-            match e {
-                ReassemblyEvent::Frame(_) => frames += 1,
-                ReassemblyEvent::NeedKeyframe => {
-                    ep.send(&key, &Datagram::Control(Control::RequestKeyframe).encode())
-                        .await?;
-                }
-            }
-        }
+/// Refuse to send the password to a host whose key is not the one we know it by.
+fn check_host(
+    trust: &TrustStore,
+    expected: Option<PeerKey>,
+    info: &pvnc_pair::HostInfo,
+) -> Result<()> {
+    let known = expected.or_else(|| trust.find_by_name(&info.name).and_then(|d| d.key()));
+    match known {
+        Some(k) if k != info.key => anyhow::bail!(
+            "Der Schlüssel von „{}“ hat sich geändert (jetzt {}). Das Passwort wurde nicht \
+             gesendet. Wurde der Rechner neu eingerichtet, das Gerät entfernen und neu anmelden.",
+            info.name,
+            fingerprint(&info.key)
+        ),
+        _ => Ok(()),
     }
-    let _ = ep
-        .send(&key, &Datagram::Control(Control::Bye).encode())
-        .await;
-    let s = reasm.stats;
-    println!(
-        "Ende: {} Frames, {} verloren, {} übersprungen",
-        s.frames, s.lost, s.skipped
+}
+
+/// Make sure we may connect to `host`: log in on the terminal unless we stay logged in.
+/// Returns the name to connect to.
+pub fn ensure_login_in_terminal(
+    rt: &tokio::runtime::Runtime,
+    ctx: &Ctx,
+    host: &str,
+    expected: Option<PeerKey>,
+) -> Result<String> {
+    let known = known_device(ctx, host).or_else(|| expected.and_then(|k| ctx.trust.get(&k)));
+    if let Some(d) = &known
+        && !d.login_each_time
+    {
+        return Ok(d.name.clone());
+    }
+    let label = known.as_ref().map_or(host, |d| d.name.as_str());
+    println!("\nAnmeldung bei „{label}“ mit Benutzername und Passwort des Host-Rechners.");
+    let user = ask_line("Benutzername: ")?;
+    let password = ask_password()?;
+    let keep = matches!(
+        ask_line("Angemeldet bleiben? [j/N] ")?
+            .to_lowercase()
+            .as_str(),
+        "j" | "ja" | "y" | "yes"
     );
-    Ok(())
+    let addr = known
+        .as_ref()
+        .and_then(|d| d.last_addr.clone())
+        .unwrap_or_else(|| host.to_owned());
+    let expected = expected.or_else(|| known.and_then(|d| d.key()));
+    rt.block_on(login_to(ctx, &addr, expected, &user, &password, keep))
+}
+
+/// A remembered device by name or address.
+pub fn known_device(ctx: &Ctx, host: &str) -> Option<TrustedDevice> {
+    ctx.trust.find_by_name(host).or_else(|| {
+        ctx.trust.list().into_iter().find(|d| {
+            d.last_addr.as_deref().is_some_and(|a| {
+                a == host
+                    || a.parse::<SocketAddr>()
+                        .is_ok_and(|a| a.ip().to_string() == host)
+            })
+        })
+    })
+}
+
+pub fn ask_line(prompt: &str) -> Result<String> {
+    use std::io::{BufRead, Write};
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+pub fn ask_password() -> Result<String> {
+    rpassword::prompt_password("Passwort: ").context("Passwort lesen")
 }

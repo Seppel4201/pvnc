@@ -1,13 +1,12 @@
-//! Pairing and trust.
+//! Login and trust.
 //!
-//! Two devices pair once: the host shows a 6-digit code, the user types it on the
-//! viewer. SPAKE2 turns the code into a strong shared key without ever sending it, so a
-//! network attacker gets exactly one guess per attempt (1 in 1,000,000) and the host
-//! stops after [`MAX_ATTEMPTS`]. The shared key then protects the exchange of both
-//! devices' WireGuard public keys. After that, only those keys can connect.
+//! A viewer logs in to a host with a user name and password of the host computer
+//! (see [`login`]). The login is encrypted to the host's WireGuard key. Afterwards the
+//! host trusts the viewer's WireGuard key, permanently with "stay logged in" or for
+//! one session. Only trusted keys can open a WireGuard session.
 
-mod pairing;
+mod login;
 mod store;
 
-pub use pairing::{MAX_ATTEMPTS, PairingCode, PairingOutcome, pair_with_host, serve_pairing};
+pub use login::{HostInfo, LOCKOUT, LoginRequest, MAX_FAILURES, login, serve_logins};
 pub use store::{TrustStore, TrustedDevice, load_or_create_identity};

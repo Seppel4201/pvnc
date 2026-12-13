@@ -20,6 +20,15 @@ pub struct TrustedDevice {
     /// Last known address, used to reconnect when mDNS is unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_addr: Option<String>,
+    /// Viewer side: a host whose login was not kept; the password is asked again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_each_time: bool,
+    /// Viewer side: the user name of the last login, offered next time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Host side: admitted for one session only; never saved.
+    #[serde(skip)]
+    pub temporary: bool,
 }
 
 impl TrustedDevice {
@@ -33,6 +42,9 @@ impl TrustedDevice {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
             last_addr: None,
+            login_each_time: false,
+            user: None,
+            temporary: false,
         }
     }
 
@@ -48,7 +60,26 @@ pub struct TrustStore {
     devices: Arc<RwLock<Vec<TrustedDevice>>>,
 }
 
+/// File of the device list in the config folder.
+pub const TRUST_FILE: &str = "logins.json";
+/// Devices paired with a code or confirmation number before logins existed.
+const LEGACY_TRUST_FILE: &str = "trusted.json";
+
 impl TrustStore {
+    /// Open the device list in `dir`. Pairings from before logins existed are
+    /// deleted: every device has to log in once with the host's account.
+    pub fn open_in_dir(dir: &Path) -> Result<Self> {
+        let legacy = dir.join(LEGACY_TRUST_FILE);
+        match std::fs::remove_file(&legacy) {
+            Ok(()) => tracing::info!("alte Kopplungen entfernt, Geräte melden sich neu an"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("remove {}", legacy.display()));
+            }
+        }
+        Self::open(dir.join(TRUST_FILE))
+    }
+
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let devices = match std::fs::read(&path) {
@@ -123,7 +154,14 @@ impl TrustStore {
     }
 
     fn save(&self) -> Result<()> {
-        let json = serde_json::to_vec_pretty(&*self.devices.read())?;
+        let saved: Vec<TrustedDevice> = self
+            .devices
+            .read()
+            .iter()
+            .filter(|d| !d.temporary)
+            .cloned()
+            .collect();
+        let json = serde_json::to_vec_pretty(&saved)?;
         write_private(&self.path, &json)
     }
 }
@@ -180,6 +218,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_pairings_are_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = Identity::generate().public_key();
+        TrustStore::open(dir.path().join(LEGACY_TRUST_FILE))
+            .unwrap()
+            .add(TrustedDevice::new("Alt-PC", &key))
+            .unwrap();
+        let s = TrustStore::open_in_dir(dir.path()).unwrap();
+        assert!(s.get(&key).is_none());
+        assert!(!dir.path().join(LEGACY_TRUST_FILE).exists());
+        // Logins made from now on are kept.
+        s.add(TrustedDevice::new("Neu-PC", &key)).unwrap();
+        assert!(
+            TrustStore::open_in_dir(dir.path())
+                .unwrap()
+                .get(&key)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn persist_and_authorize() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trusted.json");
@@ -195,6 +254,22 @@ mod tests {
         assert_eq!(s.find_by_name("büro-pc").map(|d| d.key()), Some(Some(key)));
         assert!(s.remove(&key).unwrap());
         assert!(!s.is_authorized(&key));
+    }
+
+    #[test]
+    fn temporary_devices_are_never_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trusted.json");
+        let key = Identity::generate().public_key();
+        {
+            let s = TrustStore::open(&path).unwrap();
+            let mut d = TrustedDevice::new("Gast", &key);
+            d.temporary = true;
+            s.add(d).unwrap();
+            assert!(s.is_authorized(&key), "admitted for this session");
+        }
+        let s = TrustStore::open(&path).unwrap();
+        assert!(!s.is_authorized(&key), "gone after a restart");
     }
 
     #[test]

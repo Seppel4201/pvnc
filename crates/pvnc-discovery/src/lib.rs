@@ -14,6 +14,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use pvnc_net::PeerKey;
 
+pub mod probe;
+
+pub use probe::{Net, PROBE_PORT, Responder};
+
 pub const SERVICE_TYPE: &str = "_pvnc._udp.local.";
 
 /// Keeps the host announced while alive.
@@ -23,15 +27,11 @@ pub struct Advertiser {
 }
 
 impl Advertiser {
-    /// Announce this host. `pairing_open` tells viewers that a pairing code is shown.
-    pub fn start(name: &str, port: u16, key: &PeerKey, pairing_open: bool) -> Result<Self> {
+    /// Announce this host.
+    pub fn start(name: &str, port: u16, key: &PeerKey) -> Result<Self> {
         let daemon = ServiceDaemon::new().context("start mDNS")?;
         let host = format!("{}.local.", sanitize_host(name));
-        let props = [
-            ("v", "1".to_owned()),
-            ("pk", B64.encode(key)),
-            ("pair", if pairing_open { "1" } else { "0" }.to_owned()),
-        ];
+        let props = [("v", "1".to_owned()), ("pk", B64.encode(key))];
         let info = ServiceInfo::new(SERVICE_TYPE, name, &host, (), port, &props[..])
             .context("build mDNS record")?
             .enable_addr_auto();
@@ -53,7 +53,6 @@ pub struct DiscoveredHost {
     pub name: String,
     pub key: PeerKey,
     pub addrs: Vec<SocketAddr>,
-    pub pairing_open: bool,
 }
 
 /// Browse the LAN for `wait` and return every host found. Blocking; call from a
@@ -90,7 +89,6 @@ pub fn browse(wait: Duration) -> Result<Vec<DiscoveredHost>> {
                         name: mdns_sd::instance_name_unescaped(&svc.fullname),
                         key,
                         addrs,
-                        pairing_open: svc.get_property_val_str("pair") == Some("1"),
                     },
                 );
             }
@@ -103,6 +101,21 @@ pub fn browse(wait: Duration) -> Result<Vec<DiscoveredHost>> {
     let _ = daemon.stop_browse(SERVICE_TYPE);
     let _ = daemon.shutdown();
     let mut hosts: Vec<_> = found.into_values().collect();
+    hosts.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(hosts)
+}
+
+/// Everything a "scan" finds: mDNS and the UDP subnet probe, run in parallel and
+/// merged by public key. Blocking.
+pub fn scan(wait: Duration, extra: &[Net]) -> Result<Vec<DiscoveredHost>> {
+    let extra = extra.to_vec();
+    let probe = std::thread::spawn(move || probe::probe(wait, &extra));
+    let mut hosts = browse(wait).unwrap_or_default();
+    if let Ok(Ok(found)) = probe.join() {
+        for h in found {
+            probe::merge(&mut hosts, h);
+        }
+    }
     hosts.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(hosts)
 }
@@ -132,10 +145,7 @@ mod tests {
 
     #[test]
     fn host_names_are_valid() {
-        assert_eq!(
-            sanitize_host("Mac mini von Seppel"),
-            "mac-mini-von-seppel-pvnc"
-        );
+        assert_eq!(sanitize_host("Mac mini von Kim"), "mac-mini-von-kim-pvnc");
         assert_eq!(sanitize_host("Büro"), "b-ro-pvnc");
         assert_eq!(sanitize_host("äöü"), "pvnc-host");
     }

@@ -1,0 +1,69 @@
+name: Release
+
+# Push a tag like v0.1.0 to build the binaries and publish them as a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: pvnc-windows-x64
+            bin: pvnc.exe
+          - os: macos-latest
+            asset: pvnc-macos-arm64
+            bin: pvnc
+          - os: ubuntu-22.04 # older glibc: runs on more distributions
+            asset: pvnc-linux-x64
+            bin: pvnc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux-Bibliotheken (PipeWire für Wayland)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev
+      - run: cargo test --all
+      - run: cargo build --release --locked
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/${{ matrix.bin }} README.md LICENSE dist/
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a ../${{ matrix.asset }}.zip *
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            tar czf ../${{ matrix.asset }}.tar.gz *
+          else
+            zip -9 ../${{ matrix.asset }}.zip *
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}.*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" pvnc-*.zip pvnc-*.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --title "PVNC $GITHUB_REF_NAME" --generate-notes

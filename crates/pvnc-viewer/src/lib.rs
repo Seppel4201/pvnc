@@ -1,0 +1,574 @@
+//! The viewer window.
+//!
+//! Runs the platform event loop on the main thread. Video frames arrive on a channel
+//! and are handed to the platform presenter on a dedicated thread, so a busy UI never
+//! delays a frame. Input events go back to the session through [`ViewerEvent`]s.
+
+#[cfg(not(target_os = "macos"))]
+mod gpu;
+mod keys;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use bytes::Bytes;
+use parking_lot::Mutex;
+use pvnc_proto::InputEvent;
+use pvnc_proto::input::MouseButton;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+/// How key presses reach the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyboardMode {
+    /// Typed characters are sent as text: the layout of this computer counts
+    /// (e.g. QWERTZ), whatever layout the host uses. Shortcuts and special keys
+    /// still go as key positions.
+    #[default]
+    Text,
+    /// Only key positions are sent; the host's own layout decides the character.
+    /// Best for games and when both sides use the same layout.
+    Scancode,
+}
+
+/// Events from the window to the session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewerEvent {
+    Input(InputEvent),
+    /// The decoder lost sync; the host should send a keyframe.
+    RequestKeyframe,
+    /// The window was closed.
+    Closed,
+}
+
+/// Live numbers shown in the title bar.
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    pub fps: u32,
+    pub mbit: f64,
+    pub rtt_ms: f64,
+    pub lost: u32,
+    /// Set by the session when it ends; the window then closes.
+    pub ended: bool,
+}
+
+pub struct ViewerOptions {
+    pub title: String,
+    pub video_width: u32,
+    pub video_height: u32,
+    pub frames: Receiver<Bytes>,
+    pub events: Box<dyn Fn(ViewerEvent) + Send + Sync>,
+    pub stats: Arc<Mutex<Stats>>,
+    pub keyboard: KeyboardMode,
+}
+
+/// Open the window and block until it is closed. Must run on the main thread.
+pub fn run(opts: ViewerOptions) -> Result<()> {
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        // No default menu: Cmd+Q, Cmd+W etc. must reach the remote machine.
+        builder.with_default_menu(false);
+    }
+    let event_loop = builder.build()?;
+    let mut app = App {
+        opts: Some(opts),
+        state: None,
+    };
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+struct App {
+    opts: Option<ViewerOptions>,
+    state: Option<State>,
+}
+
+/// The video thread. It owns the renderer (and with it a handle to the window), so it
+/// must be stopped and joined before the event loop and the window go away; otherwise
+/// the window is left behind without a message loop ("not responding" on Windows).
+struct Presenter {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Presenter {
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+struct State {
+    presenter: Presenter,
+    window: Arc<Window>,
+    redraw: Arc<AtomicBool>,
+    video: (u32, u32),
+    events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+    stats: Arc<Mutex<Stats>>,
+    title: String,
+    last_title: Instant,
+    keyboard: KeyboardMode,
+    modifiers: ModifiersState,
+    /// Keys whose press went out as text (or was a dead key): their release is not sent.
+    swallowed: HashSet<KeyCode>,
+}
+
+impl State {
+    /// Map a window position to normalized 0..=65535 coordinates on the remote display,
+    /// accounting for letterboxing.
+    fn normalize(&self, p: PhysicalPosition<f64>) -> (u16, u16) {
+        let PhysicalSize { width, height } = self.window.inner_size();
+        let (vw, vh) = (self.video.0 as f64, self.video.1 as f64);
+        let scale = (width as f64 / vw).min(height as f64 / vh);
+        let (ox, oy) = (
+            (width as f64 - vw * scale) / 2.0,
+            (height as f64 - vh * scale) / 2.0,
+        );
+        let nx = ((p.x - ox) / (vw * scale)).clamp(0.0, 1.0);
+        let ny = ((p.y - oy) / (vh * scale)).clamp(0.0, 1.0);
+        ((nx * 65535.0).round() as u16, (ny * 65535.0).round() as u16)
+    }
+
+    fn update_title(&self) {
+        let s = self.stats.lock().clone();
+        let lost = if s.lost > 0 {
+            format!(" · {} verloren", s.lost)
+        } else {
+            String::new()
+        };
+        self.window.set_title(&format!(
+            "{} · {} fps · {:.1} Mbit/s · {:.1} ms{lost}",
+            self.title, s.fps, s.mbit, s.rtt_ms
+        ));
+    }
+
+    fn send(&self, ev: InputEvent) {
+        (self.events)(ViewerEvent::Input(ev));
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        let Some(opts) = self.opts.take() else { return };
+        // Open at the video's size, limited to 85 % of the screen.
+        let (mut w, mut h) = (opts.video_width as f64, opts.video_height as f64);
+        if let Some(m) = el.primary_monitor() {
+            let s = m.size().to_logical::<f64>(m.scale_factor());
+            let f = (s.width * 0.85 / w).min(s.height * 0.85 / h).min(1.0);
+            w *= f;
+            h *= f;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(&opts.title)
+            .with_inner_size(LogicalSize::new(w, h));
+        let window = match el.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                tracing::error!("Fenster konnte nicht geöffnet werden: {e}");
+                el.exit();
+                return;
+            }
+        };
+        let events: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::from(opts.events);
+        let redraw = Arc::new(AtomicBool::new(false));
+        let video = (opts.video_width, opts.video_height);
+        let presenter =
+            match start_presenter(&window, video, opts.frames, events.clone(), redraw.clone()) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::error!("Videoausgabe nicht verfügbar: {e:#}");
+                    el.exit();
+                    return;
+                }
+            };
+        self.state = Some(State {
+            presenter,
+            window,
+            redraw,
+            video: (opts.video_width, opts.video_height),
+            events,
+            stats: opts.stats,
+            title: opts.title,
+            last_title: Instant::now(),
+            keyboard: opts.keyboard,
+            modifiers: ModifiersState::empty(),
+            swallowed: HashSet::new(),
+        });
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(st) = &mut self.state else { return };
+        match event {
+            WindowEvent::CloseRequested => {
+                (st.events)(ViewerEvent::Closed);
+                el.exit();
+            }
+            WindowEvent::Focused(false) => {
+                st.swallowed.clear();
+                st.send(InputEvent::ReleaseAll);
+            }
+            WindowEvent::Resized(_) => st.redraw.store(true, Ordering::Release),
+            WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = st.normalize(position);
+                st.send(InputEvent::MouseMove { x, y });
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    winit::event::MouseButton::Left => MouseButton::Left,
+                    winit::event::MouseButton::Right => MouseButton::Right,
+                    winit::event::MouseButton::Middle => MouseButton::Middle,
+                    winit::event::MouseButton::Back => MouseButton::Back,
+                    winit::event::MouseButton::Forward => MouseButton::Forward,
+                    winit::event::MouseButton::Other(_) => return,
+                };
+                st.send(InputEvent::MouseButton {
+                    button,
+                    down: state == ElementState::Pressed,
+                });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 120.0, y * 120.0),
+                    // Host maps 120 units to 16 px.
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 * 7.5, p.y as f32 * 7.5),
+                };
+                let c = |v: f32| v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                if c(dx) != 0 || c(dy) != 0 {
+                    st.send(InputEvent::Scroll {
+                        dx: c(dx),
+                        dy: c(dy),
+                    });
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => st.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let down = event.state == ElementState::Pressed;
+                tracing::trace!(?code, down, text = ?event.text, logical = ?event.logical_key, mods = ?st.modifiers, "Taste");
+                if !down && st.swallowed.remove(&code) {
+                    return;
+                }
+                if down && st.keyboard == KeyboardMode::Text {
+                    match as_text(&event.logical_key, event.text.as_deref(), st.modifiers) {
+                        TextKey::Text(text) => {
+                            st.swallowed.insert(code);
+                            st.send(InputEvent::Text(text));
+                            return;
+                        }
+                        TextKey::Dead => {
+                            // The next key press brings the composed character.
+                            st.swallowed.insert(code);
+                            return;
+                        }
+                        TextKey::Key => {}
+                    }
+                }
+                // Repeats are forwarded as further key-downs: injected events do not
+                // auto-repeat on the host.
+                if let Some(hid_usage) = keys::to_hid(code) {
+                    st.send(InputEvent::Key { hid_usage, down });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tear down the video thread and the window while the event loop still runs, so
+    /// the window is really destroyed when the viewer closes.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if let Some(mut st) = self.state.take() {
+            st.presenter.shutdown();
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let Some(st) = &mut self.state else { return };
+        if st.stats.lock().ended {
+            el.exit();
+            return;
+        }
+        if st.last_title.elapsed() >= Duration::from_secs(1) {
+            st.last_title = Instant::now();
+            st.update_title();
+        }
+        // Wake up once a second to refresh the stats even without input.
+        el.set_control_flow(ControlFlow::WaitUntil(
+            st.last_title + Duration::from_secs(1),
+        ));
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum TextKey {
+    Text(String),
+    Dead,
+    Key,
+}
+
+/// Decide whether a key press goes out as text (text mode).
+///
+/// Printable characters go as text, including those typed with Shift or AltGr
+/// (Windows reports AltGr as Ctrl+Alt) or Option on macOS. Shortcuts with Ctrl, Cmd/Win,
+/// and non-printable keys (Enter, Tab, arrows, F keys) go as key positions.
+fn as_text(logical: &Key, text: Option<&str>, mods: ModifiersState) -> TextKey {
+    if matches!(logical, Key::Dead(_)) && !mods.super_key() {
+        return TextKey::Dead;
+    }
+    let Some(text) = text else {
+        return TextKey::Key;
+    };
+    let printable = !text.is_empty() && !text.chars().any(char::is_control);
+    // AltGr on Windows/Linux arrives as Ctrl+Alt; on macOS, Option types characters.
+    let altgr = (mods.control_key() && mods.alt_key())
+        || (cfg!(target_os = "macos") && mods.alt_key() && !mods.control_key());
+    let shortcut = mods.super_key() || (!altgr && (mods.control_key() || mods.alt_key()));
+    // Space stays a key so that it behaves like one (e.g. held in games, Quick Look).
+    if printable && !shortcut && text != " " {
+        TextKey::Text(text.to_owned())
+    } else {
+        TextKey::Key
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_presenter(
+    window: &Arc<Window>,
+    _video: (u32, u32),
+    frames: Receiver<Bytes>,
+    events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+    _redraw: Arc<AtomicBool>,
+) -> Result<Presenter> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle()?;
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        anyhow::bail!("not an AppKit window")
+    };
+    // SAFETY: the view belongs to `window`, which outlives the presenter thread's use
+    // because the process exits when the window closes.
+    let mut layer = unsafe { pvnc_media::mac::VideoLayer::attach(h.ns_view.as_ptr())? };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::Builder::new()
+        .name("pvnc-present".into())
+        .spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError;
+            let mut ok = true;
+            while !stopped.load(Ordering::Acquire) {
+                let frame = match frames.recv_timeout(Duration::from_millis(30)) {
+                    Ok(f) => f,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                let shown = layer.enqueue(&frame);
+                if !shown && ok {
+                    events(ViewerEvent::RequestKeyframe);
+                }
+                ok = shown;
+            }
+        })?;
+    Ok(Presenter {
+        stop,
+        thread: Some(thread),
+    })
+}
+
+#[cfg(windows)]
+use pvnc_media::windows::H264Decoder as Decoder;
+
+#[cfg(target_os = "linux")]
+use pvnc_media::linux::H264Decoder as Decoder;
+
+#[cfg(not(target_os = "macos"))]
+fn start_presenter(
+    window: &Arc<Window>,
+    video: (u32, u32),
+    frames: Receiver<Bytes>,
+    events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+    redraw: Arc<AtomicBool>,
+) -> Result<Presenter> {
+    use anyhow::Context;
+    use std::sync::mpsc::RecvTimeoutError;
+    // The surface must be created on the main thread: Windows (winit) refuses to hand out
+    // the window handle anywhere else. The finished renderer then moves to its own thread.
+    let mut renderer = gpu::Renderer::new(window.clone()).context("Grafikausgabe")?;
+    // The decoder is created on the presenter thread so that it gets its own COM (MTA)
+    // apartment; the main thread is an STA on Windows. Its result is reported back.
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::Builder::new()
+        .name("pvnc-present".into())
+        .spawn(move || {
+            let mut decoder = match Decoder::new(video.0, video.1) {
+                Ok(d) => {
+                    let _ = ready_tx.send(Ok(()));
+                    d
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e.context("Video-Decoder")));
+                    return;
+                }
+            };
+            // After a decode error, wait for the next keyframe instead of feeding the
+            // decoder P-frames whose references are gone.
+            let mut synced = true;
+            while !stopped.load(Ordering::Acquire) {
+                let first = match frames.recv_timeout(Duration::from_millis(30)) {
+                    Ok(data) => data,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if redraw.swap(false, Ordering::AcqRel) {
+                            renderer.render();
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                // Every frame must be decoded (P-frames build on each other), but when the
+                // display falls behind only the newest picture is shown.
+                let mut latest = None;
+                for data in std::iter::once(first).chain(frames.try_iter()) {
+                    if !synced && !is_keyframe(&data) {
+                        continue;
+                    }
+                    match decoder.decode(&data) {
+                        Ok(decoded) => {
+                            synced = true;
+                            if let Some(f) = decoded.into_iter().last() {
+                                latest = Some(f);
+                            }
+                        }
+                        Err(e) => {
+                            if synced {
+                                tracing::warn!("Dekodierfehler, warte auf Keyframe: {e:#}");
+                                events(ViewerEvent::RequestKeyframe);
+                            }
+                            synced = false;
+                            // A fresh decoder starts cleanly at the next keyframe.
+                            if let Ok(d) = Decoder::new(video.0, video.1) {
+                                decoder = d;
+                            }
+                        }
+                    }
+                }
+                if let Some(f) = latest {
+                    renderer.upload(&f);
+                    renderer.render();
+                }
+            }
+        })?;
+    let mut presenter = Presenter {
+        stop,
+        thread: Some(thread),
+    };
+    if let Err(e) = ready_rx.recv().context("Videoausgabe-Thread beendet")? {
+        presenter.shutdown();
+        return Err(e);
+    }
+    Ok(presenter)
+}
+
+/// Whether an Annex-B access unit starts a new GOP (IDR slice or SPS present).
+#[cfg(not(target_os = "macos"))]
+fn is_keyframe(annexb: &[u8]) -> bool {
+    use pvnc_media::annexb::{h264_nal_type, split_annexb};
+    split_annexb(annexb)
+        .iter()
+        .any(|n| matches!(h264_nal_type(n), 5 | 7))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::NamedKey;
+
+    fn ch(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    #[test]
+    fn printable_characters_go_as_text() {
+        let none = ModifiersState::empty();
+        assert_eq!(
+            as_text(&ch("z"), Some("z"), none),
+            TextKey::Text("z".into())
+        );
+        assert_eq!(
+            as_text(&ch("Ä"), Some("Ä"), ModifiersState::SHIFT),
+            TextKey::Text("Ä".into())
+        );
+        // AltGr+Q on a German Windows keyboard.
+        let altgr = ModifiersState::CONTROL | ModifiersState::ALT;
+        assert_eq!(
+            as_text(&ch("@"), Some("@"), altgr),
+            TextKey::Text("@".into())
+        );
+    }
+
+    #[test]
+    fn shortcuts_and_special_keys_go_as_keys() {
+        let none = ModifiersState::empty();
+        assert_eq!(
+            as_text(&ch("c"), Some("\u{3}"), ModifiersState::CONTROL),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&ch("c"), Some("c"), ModifiersState::SUPER),
+            TextKey::Key
+        );
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                as_text(&ch("c"), Some("c"), ModifiersState::ALT),
+                TextKey::Key
+            );
+        }
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::Enter), Some("\r"), none),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::Backspace), Some("\u{8}"), none),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::ArrowLeft), None, none),
+            TextKey::Key
+        );
+        assert_eq!(
+            as_text(&Key::Named(NamedKey::Space), Some(" "), none),
+            TextKey::Key
+        );
+    }
+
+    #[test]
+    fn dead_keys_wait_for_the_composed_character() {
+        let none = ModifiersState::empty();
+        assert_eq!(as_text(&Key::Dead(Some('^')), None, none), TextKey::Dead);
+        assert_eq!(
+            as_text(&ch("ê"), Some("ê"), none),
+            TextKey::Text("ê".into())
+        );
+    }
+}
