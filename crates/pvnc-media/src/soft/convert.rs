@@ -93,6 +93,7 @@ fn convert_rows<'a>(row: impl Fn(usize) -> &'a [u8], dst: &mut I420) {
 }
 
 /// Blend a premultiplied ARGB cursor image onto the BGRX frame at (`x`, `y`).
+#[cfg(target_os = "linux")]
 pub fn blend_cursor(
     frame: &mut [u8],
     (fw, fh, stride): (usize, usize, usize),
@@ -163,6 +164,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn cursor_blends_and_clips() {
         let mut frame = vec![0u8; 4 * 4 * 4];
         let cursor = vec![0xFFFF_FFFFu32; 4]; // opaque white 2x2

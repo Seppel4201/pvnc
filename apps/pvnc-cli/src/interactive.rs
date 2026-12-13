@@ -67,7 +67,7 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
             );
         }
     }
-    let can_host = cfg!(any(target_os = "macos", target_os = "linux"));
+    let can_host = cfg!(any(target_os = "macos", target_os = "linux", windows));
     let choice = loop {
         let keyboard = Settings::load(&ctx.dir).keyboard;
         println!("  i) IP-Adresse von Hand eingeben");

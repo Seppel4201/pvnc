@@ -24,6 +24,8 @@ pub use mac::{HostStream, Injector};
 
 #[cfg(target_os = "linux")]
 pub use linux::{HostStream, Injector};
+#[cfg(windows)]
+pub use windows::{HostStream, Injector};
 
 use bytes::Bytes;
 
