@@ -5,7 +5,8 @@ keine Portfreigaben, kein Server, kein Abo.
 
 **Status:** Kern fertig (Protokoll, WireGuard-Transport, Kopplung, LAN-Suche).
 macOS: Host (Bildschirmaufnahme, Hardware-Encoding, Maus/Tastatur) und Viewer-Fenster
-sind umgesetzt und werden gerade auf echter Hardware getestet. Windows folgt.
+sind umgesetzt und werden gerade auf echter Hardware getestet. Windows: Viewer umgesetzt,
+Host folgt.
 
 ## Warum schneller als VNC
 
@@ -26,6 +27,13 @@ sind umgesetzt und werden gerade auf echter Hardware getestet. Windows folgt.
 - Danach dürfen sich **nur gekoppelte Geräte** verbinden. Fremde Handshakes werden
   verworfen, bevor Zustand angelegt wird.
 - Die LAN-Suche (mDNS/Bonjour) verrät nur Name, Port und öffentlichen Schlüssel.
+
+## Schnellstart per Doppelklick
+
+`pvnc` (bzw. `pvnc.exe`) ohne Argumente starten, z. B. per Doppelklick. Ein geführter Modus
+sucht Geräte im LAN, fragt bei ungekoppelten Hosts nach dem Kopplungscode und öffnet dann
+das Fenster. Eine IP-Adresse lässt sich auch von Hand eingeben. Fehler bleiben sichtbar,
+bis Enter gedrückt wird.
 
 ## Ausprobieren (Kommandozeile)
 

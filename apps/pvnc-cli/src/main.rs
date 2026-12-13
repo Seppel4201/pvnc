@@ -1,6 +1,7 @@
 //! `pvnc`: host and viewer in one binary.
 
 mod host;
+mod interactive;
 mod session;
 
 use std::net::{IpAddr, SocketAddr};
@@ -28,8 +29,9 @@ struct Cli {
     /// Gerätename (Standard: Rechnername)
     #[arg(long, global = true)]
     name: Option<String>,
+    /// Ohne Befehl startet ein geführter Modus (auch per Doppelklick).
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -108,15 +110,32 @@ fn main() -> Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    if cli.cmd.is_none() {
+        // Guided mode (e.g. double-click): keep the console open so errors stay readable.
+        if let Err(e) = guided(&cli) {
+            eprintln!("\nFehler: {e:#}");
+        }
+        interactive::pause();
+        return Ok(());
+    }
     let ctx = load_ctx(&cli)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     match cli.cmd {
         // The window must own the main thread (macOS requirement).
-        Cmd::View { host } => session::view(rt, ctx, &host),
-        cmd => rt.block_on(run(ctx, cmd)),
+        Some(Cmd::View { host }) => session::view(rt, ctx, &host),
+        Some(cmd) => rt.block_on(run(ctx, cmd)),
+        None => unreachable!("handled above"),
     }
+}
+
+fn guided(cli: &Cli) -> Result<()> {
+    let ctx = load_ctx(cli)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    interactive::run(rt, ctx)
 }
 
 async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
@@ -171,7 +190,7 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Pair { host, code } => pair(ctx, &host, &code).await,
+        Cmd::Pair { host, code } => pair(&ctx, &host, &code).await.map(drop),
         Cmd::Connect { host, seconds } => session::measure(ctx, &host, seconds).await,
         Cmd::Devices => {
             for d in ctx.trust.list() {
@@ -219,7 +238,8 @@ pub async fn resolve(host: &str, expected_key: Option<PeerKey>) -> Result<Socket
     found.addrs.first().copied().context("Host ohne Adresse")
 }
 
-async fn pair(ctx: Ctx, host: &str, code: &str) -> Result<()> {
+/// Pair with `host` using the code shown there. Returns the host's name.
+pub async fn pair(ctx: &Ctx, host: &str, code: &str) -> Result<String> {
     let code = PairingCode::parse(code)?;
     let addr = resolve(host, None).await?;
     let dev = pvnc_pair::pair_with_host(addr, &code, &ctx.identity.public_key(), &ctx.name).await?;
@@ -232,5 +252,5 @@ async fn pair(ctx: Ctx, host: &str, code: &str) -> Result<()> {
         fingerprint(&dev.key),
         dev.name
     );
-    Ok(())
+    Ok(dev.name)
 }
