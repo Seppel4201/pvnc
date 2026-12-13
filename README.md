@@ -4,7 +4,8 @@ Schneller, sicherer Remote-Desktop für macOS und Windows. Gedacht für das loka
 keine Portfreigaben, kein Server, kein Abo.
 
 **Status:** Kern fertig (Protokoll, WireGuard-Transport, Kopplung, LAN-Suche).
-Bildschirmaufnahme, Hardware-Encoding und der grafische Viewer folgen.
+macOS: Host (Bildschirmaufnahme, Hardware-Encoding, Maus/Tastatur) und Viewer-Fenster
+sind umgesetzt und werden gerade auf echter Hardware getestet. Windows folgt.
 
 ## Warum schneller als VNC
 
@@ -33,15 +34,21 @@ Voraussetzung: [Rust](https://rustup.rs) ≥ 1.95.
 ```sh
 cargo build --release
 # Auf dem Rechner, der gesteuert werden soll:
-./target/release/pvnc host --pair --bench 30      # zeigt Kopplungscode, sendet Test-Stream mit 30 Mbit/s
+./target/release/pvnc host --pair                 # zeigt einen Kopplungscode
 # Auf dem anderen Rechner:
 ./target/release/pvnc discover                    # Hosts im LAN anzeigen
 ./target/release/pvnc pair "Mac mini" 123456      # Code vom Host eingeben
-./target/release/pvnc connect "Mac mini"          # misst fps, Datenrate, RTT, Verluste
+./target/release/pvnc view "Mac mini"             # Fenster öffnen und steuern
 ```
 
-`--bench` sendet synthetische Frames in realistischer Größe, um das Netz zu messen,
-solange die echte Bildschirmaufnahme noch nicht eingebaut ist.
+Weitere Optionen:
+
+- `pvnc host --fps 60 --bitrate 20` – Bildrate und Bitrate (Mbit/s)
+- `pvnc host --bench 30` – synthetischer Test-Stream statt Bildschirm, um das Netz zu messen
+- `pvnc connect "Mac mini"` – Verbindung ohne Fenster, zeigt fps, Datenrate, RTT, Verluste
+
+Unter macOS braucht der Host beim ersten Start die Berechtigungen **Bildschirmaufnahme**
+und **Bedienungshilfen** (Systemeinstellungen > Datenschutz & Sicherheit).
 
 Konfiguration liegt unter `~/Library/Application Support/de.pvnc.pvnc/` (macOS) bzw.
 `%APPDATA%\pvnc\pvnc\config\` (Windows): `identity.key` (privater Schlüssel, nur für den
@@ -60,6 +67,8 @@ Siehe [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
 | `pvnc-net` | Verschlüsselter UDP-Endpunkt auf Basis von WireGuard |
 | `pvnc-pair` | Kopplung (SPAKE2) und Liste vertrauter Geräte |
 | `pvnc-discovery` | LAN-Suche per mDNS |
-| `pvnc-cli` | Kommandozeilen-Host/-Viewer zum Testen |
+| `pvnc-media` | Bildschirmaufnahme, Hardware-Encoding, Eingabe, Videoanzeige (je Betriebssystem) |
+| `pvnc-viewer` | Viewer-Fenster: Anzeige und Erfassung von Maus/Tastatur |
+| `pvnc-cli` | `pvnc`: Host und Viewer in einem Programm |
 
 Lizenz: MPL-2.0
