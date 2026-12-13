@@ -84,7 +84,8 @@ fn connection_refused_is_an_io_error() {
         user: "a",
         password: "b",
         size: (800, 600),
-        timeout: Duration::from_secs(2),
+        // Windows retries a refused connection for about two seconds before giving up.
+        timeout: Duration::from_secs(10),
         pin: Pin::FirstUse,
     });
     assert!(matches!(r, Err(Error::Io(e)) if e.kind() == ErrorKind::ConnectionRefused));
