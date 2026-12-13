@@ -110,11 +110,11 @@ All versions are listed under [Releases](../../releases). Unpack and start `pvnc
 
 **2. On your computer:** The window lists every PVNC computer on the network (**Scan network** scans again). Click **Connect** next to the computer you want, or enter its IP address by hand.
 
-<p align="center"><img src="docs/img/start.png" alt="Start window: the computer Büro-PC was found, with network scan, connect by IP address, sharing and keyboard settings" width="460"></p>
+<p align="center"><img src="docs/img/start.png" alt="Start window: the computer Office-PC was found, with network scan, connect by IP address, sharing and keyboard settings" width="460"></p>
 
 **3. Log in.** Enter the user name and password you use to sign in on the other computer (its Windows, Mac or Linux account). Tick **Stay logged in** and your device connects without asking from then on. Without it, PVNC asks for the password on every connection.
 
-<p align="center"><img src="docs/img/login.png" alt="Login dialog for the computer Büro-PC: user name, password and a stay-logged-in checkbox" width="460"></p>
+<p align="center"><img src="docs/img/login.png" alt="Login dialog for the computer Office-PC: user name, password and a stay-logged-in checkbox" width="460"></p>
 
 **4. Go.** The window with the remote screen opens; mouse and keyboard work right away.
 
