@@ -1,0 +1,370 @@
+//! Host side: share this machine's screen with paired viewers.
+
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use bytes::Bytes;
+use pvnc_discovery::Advertiser;
+use pvnc_net::{Endpoint, Event, PeerKey, fingerprint};
+use pvnc_pair::{PairingCode, TrustedDevice};
+use pvnc_proto::message::Codec;
+use pvnc_proto::{Control, Datagram, Fragmenter, InputEvent, PROTOCOL_VERSION};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+use crate::Ctx;
+
+pub struct Options {
+    pub port: u16,
+    pub pair: bool,
+    pub bench_mbit: Option<f64>,
+    pub fps: u32,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub bitrate_bps: u32,
+}
+
+/// Viewer is considered gone after this long without any datagram (it pings every 250 ms).
+const VIEWER_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
+    let port = opts.port;
+    let bind = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port);
+    let bind = match std::net::UdpSocket::bind(bind) {
+        Ok(_) => bind, // dual-stack available
+        Err(_) => SocketAddr::from(([0, 0, 0, 0], port)),
+    };
+    let my_key = ctx.identity.public_key();
+    let (endpoint, mut events) =
+        pvnc_net::Endpoint::bind(bind, ctx.identity.clone(), ctx.trust.clone()).await?;
+    let _adv = Advertiser::start(&ctx.name, port, &my_key, opts.pair)
+        .map_err(|e| tracing::warn!("mDNS nicht verfügbar: {e:#}"))
+        .ok();
+
+    println!("PVNC-Host „{}“ läuft auf Port {port}", ctx.name);
+    println!("Fingerprint: {}", fingerprint(&my_key));
+    if opts.bench_mbit.is_none() {
+        check_permissions();
+    }
+    if opts.pair {
+        start_pairing(&ctx, bind.ip(), port, my_key).await?;
+    }
+
+    let mut session: Option<Session> = None;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        let ev = tokio::select! {
+            ev = events.recv() => match ev { Some(e) => e, None => return Ok(()) },
+            _ = tick.tick() => {
+                if session.as_ref().is_some_and(|s| s.last_seen.elapsed() > VIEWER_TIMEOUT) {
+                    println!("Viewer antwortet nicht mehr, Sitzung beendet");
+                    session = None;
+                }
+                continue;
+            }
+        };
+        match ev {
+            Event::PeerUp(k) => {
+                let name = ctx.trust.get(&k).map(|d| d.name).unwrap_or_default();
+                println!("Verbunden: {name} ({})", fingerprint(&k));
+            }
+            Event::PeerDown(k) => {
+                if session.as_ref().is_some_and(|s| s.peer == k) {
+                    session = None;
+                }
+            }
+            Event::Data { peer, payload } => {
+                if let Some(s) = session.as_mut().filter(|s| s.peer == peer) {
+                    s.last_seen = Instant::now();
+                }
+                let msg = match Datagram::decode(payload) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        tracing::debug!(?e, "bad datagram");
+                        continue;
+                    }
+                };
+                match msg {
+                    Datagram::Control(Control::Hello {
+                        protocol,
+                        viewer_name,
+                        max_width,
+                        max_height,
+                    }) => {
+                        if protocol != PROTOCOL_VERSION {
+                            tracing::warn!(protocol, "viewer speaks another protocol version");
+                        }
+                        session = None; // stop a previous session first
+                        match Session::start(&endpoint, peer, &opts, max_width, max_height).await {
+                            Ok(s) => {
+                                println!(
+                                    "Sitzung gestartet von {viewer_name}: {}x{} @ {} fps",
+                                    s.width, s.height, opts.fps
+                                );
+                                let info = Control::StreamInfo {
+                                    codec: Codec::H264,
+                                    width: s.width,
+                                    height: s.height,
+                                    fps: opts.fps as u16,
+                                    display_id: 0,
+                                };
+                                endpoint
+                                    .send(&peer, &Datagram::Control(info).encode())
+                                    .await?;
+                                session = Some(s);
+                            }
+                            Err(e) => eprintln!("Sitzung konnte nicht gestartet werden: {e:#}"),
+                        }
+                    }
+                    Datagram::Control(Control::Ping { id, sent_us }) => {
+                        endpoint
+                            .send(
+                                &peer,
+                                &Datagram::Control(Control::Pong { id, sent_us }).encode(),
+                            )
+                            .await?;
+                    }
+                    Datagram::Control(Control::RequestKeyframe) => {
+                        if let Some(s) = session.as_ref().filter(|s| s.peer == peer) {
+                            s.request_keyframe();
+                        }
+                    }
+                    Datagram::Control(Control::Bye) => {
+                        if session.as_ref().is_some_and(|s| s.peer == peer) {
+                            println!("Sitzung beendet");
+                            session = None;
+                        }
+                    }
+                    Datagram::Input(ev) => {
+                        if let Some(s) = session.as_mut().filter(|s| s.peer == peer) {
+                            s.inject(&ev);
+                        }
+                    }
+                    other => tracing::debug!(?other, "unhandled"),
+                }
+            }
+        }
+    }
+}
+
+async fn start_pairing(ctx: &Ctx, ip: IpAddr, port: u16, my_key: PeerKey) -> Result<()> {
+    let code = PairingCode::generate();
+    let listener = TcpListener::bind(SocketAddr::new(ip, port)).await?;
+    println!("\nKopplungscode: {code}   (gültig 5 Minuten)\n");
+    let trust = ctx.trust.clone();
+    let name = ctx.name.clone();
+    tokio::spawn(async move {
+        let res = tokio::time::timeout(
+            Duration::from_secs(300),
+            pvnc_pair::serve_pairing(&listener, &code, &my_key, &name),
+        )
+        .await;
+        match res {
+            Ok(Ok(dev)) => {
+                let mut t = TrustedDevice::new(&dev.name, &dev.key);
+                t.last_addr = Some(dev.addr.ip().to_string());
+                match trust.add(t) {
+                    Ok(()) => println!("Gekoppelt mit „{}“ ({})", dev.name, fingerprint(&dev.key)),
+                    Err(e) => eprintln!("Speichern fehlgeschlagen: {e:#}"),
+                }
+            }
+            Ok(Err(e)) => eprintln!("Kopplung fehlgeschlagen: {e:#}"),
+            Err(_) => println!("Kopplungsfenster abgelaufen."),
+        }
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn check_permissions() {
+    use pvnc_media::mac::permissions as p;
+    if !p::has_screen_recording() {
+        p::request_screen_recording();
+        println!(
+            "Hinweis: Bitte unter Systemeinstellungen > Datenschutz & Sicherheit > Bildschirmaufnahme \
+             das Terminal bzw. pvnc erlauben und pvnc neu starten."
+        );
+    }
+    if !p::has_accessibility() {
+        p::request_accessibility();
+        println!(
+            "Hinweis: Für Maus und Tastatur unter Systemeinstellungen > Datenschutz & Sicherheit > \
+             Bedienungshilfen das Terminal bzw. pvnc erlauben."
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_permissions() {}
+
+enum Source {
+    Synthetic(Arc<Notify>),
+    #[cfg(target_os = "macos")]
+    Screen(Arc<pvnc_media::mac::HostStream>),
+}
+
+struct Session {
+    peer: PeerKey,
+    source: Source,
+    forward: JoinHandle<()>,
+    #[cfg(target_os = "macos")]
+    injector: Option<pvnc_media::mac::Injector>,
+    width: u32,
+    height: u32,
+    last_seen: Instant,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.forward.abort();
+        #[cfg(target_os = "macos")]
+        if let Some(inj) = self.injector.as_mut() {
+            inj.inject(&InputEvent::ReleaseAll);
+        }
+    }
+}
+
+impl Session {
+    async fn start(
+        ep: &Endpoint,
+        peer: PeerKey,
+        opts: &Options,
+        max_w: u32,
+        max_h: u32,
+    ) -> Result<Self> {
+        if let Some(mbit) = opts.bench_mbit {
+            let notify = Arc::new(Notify::new());
+            let forward = tokio::spawn(synthetic_stream(
+                ep.clone(),
+                peer,
+                mbit,
+                opts.fps,
+                notify.clone(),
+            ));
+            return Ok(Self {
+                peer,
+                source: Source::Synthetic(notify),
+                forward,
+                #[cfg(target_os = "macos")]
+                injector: None,
+                width: 1920,
+                height: 1080,
+                last_seen: Instant::now(),
+            });
+        }
+        Self::start_screen(ep, peer, opts, max_w, max_h).await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn start_screen(
+        ep: &Endpoint,
+        peer: PeerKey,
+        opts: &Options,
+        max_w: u32,
+        max_h: u32,
+    ) -> Result<Self> {
+        use pvnc_media::StreamConfig;
+        use pvnc_media::mac::{HostStream, Injector};
+        let cfg = StreamConfig {
+            display_id: None,
+            max_width: max_w.clamp(320, 7680),
+            max_height: max_h.clamp(240, 4320),
+            fps: opts.fps,
+            bitrate_bps: opts.bitrate_bps,
+            show_cursor: true,
+        };
+        let (stream, mut frames) =
+            tokio::task::spawn_blocking(move || HostStream::start(&cfg)).await??;
+        let stream = Arc::new(stream);
+        let (width, height, display) = (stream.width, stream.height, stream.display_id);
+        let ep = ep.clone();
+        let forward = tokio::spawn(async move {
+            let mut frag = Fragmenter::new();
+            while let Some(f) = frames.recv().await {
+                if send_frame(&ep, &peer, &mut frag, &f.data, f.keyframe, f.pts_us)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        Ok(Self {
+            peer,
+            source: Source::Screen(stream),
+            forward,
+            injector: Some(Injector::new(Some(display))),
+            width,
+            height,
+            last_seen: Instant::now(),
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn start_screen(_: &Endpoint, _: PeerKey, _: &Options, _: u32, _: u32) -> Result<Self> {
+        anyhow::bail!(
+            "Bildschirmfreigabe ist auf diesem Betriebssystem noch nicht umgesetzt (nur --bench)"
+        )
+    }
+
+    fn request_keyframe(&self) {
+        match &self.source {
+            Source::Synthetic(n) => n.notify_one(),
+            #[cfg(target_os = "macos")]
+            Source::Screen(s) => s.request_keyframe(),
+        }
+    }
+
+    fn inject(&mut self, _ev: &InputEvent) {
+        #[cfg(target_os = "macos")]
+        if let Some(inj) = self.injector.as_mut() {
+            inj.inject(_ev);
+        }
+    }
+}
+
+async fn send_frame(
+    ep: &Endpoint,
+    peer: &PeerKey,
+    frag: &mut Fragmenter,
+    data: &Bytes,
+    keyframe: bool,
+    pts_us: u64,
+) -> Result<()> {
+    let (_, dgrams) = frag.fragment(data, keyframe, pts_us);
+    for d in dgrams {
+        ep.send(peer, &d).await?;
+    }
+    Ok(())
+}
+
+/// Sends frames sized like a real low-latency H.264 stream at `mbit` Mbit/s.
+async fn synthetic_stream(ep: Endpoint, peer: PeerKey, mbit: f64, fps: u32, keyframe: Arc<Notify>) {
+    let mut frag = Fragmenter::new();
+    let frame_bytes = (mbit * 1_000_000.0 / 8.0 / fps as f64) as usize;
+    let p_frame = Bytes::from(vec![0x5Au8; frame_bytes.max(64)]);
+    let i_frame = Bytes::from(vec![0xA5u8; (frame_bytes * 4).max(256)]);
+    let start = Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_secs_f64(1.0 / fps as f64));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut send_key = true;
+    loop {
+        tick.tick().await;
+        if !send_key {
+            send_key = tokio::time::timeout(Duration::ZERO, keyframe.notified())
+                .await
+                .is_ok();
+        }
+        let data = if send_key { &i_frame } else { &p_frame };
+        let pts = start.elapsed().as_micros() as u64;
+        if send_frame(&ep, &peer, &mut frag, data, send_key, pts)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        send_key = false;
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "pvnc-viewer"
+description = "Viewer window: presents the video stream and captures keyboard/mouse input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pvnc-proto.workspace = true
+pvnc-media.workspace = true
+anyhow.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+winit = "0.30"
+raw-window-handle = "0.6"

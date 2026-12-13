@@ -13,6 +13,8 @@ pvnc-proto = { path = "crates/pvnc-proto" }
 pvnc-net = { path = "crates/pvnc-net" }
 pvnc-pair = { path = "crates/pvnc-pair" }
 pvnc-discovery = { path = "crates/pvnc-discovery" }
+pvnc-media = { path = "crates/pvnc-media" }
+pvnc-viewer = { path = "crates/pvnc-viewer" }
 
 anyhow = "1"
 thiserror = "2"
