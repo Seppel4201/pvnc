@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+rust-version = "1.95"
+
+[workspace.dependencies]
+pvnc-proto = { path = "crates/pvnc-proto" }
+pvnc-net = { path = "crates/pvnc-net" }
+pvnc-pair = { path = "crates/pvnc-pair" }
+pvnc-discovery = { path = "crates/pvnc-discovery" }
+
+anyhow = "1"
+thiserror = "2"
+bytes = "1"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", features = ["use-std"] }
+base64 = "0.22"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rand = "0.8"
+clap = { version = "4", features = ["derive"] }
+gotatun-noise = { version = "0.1", features = ["ring"] }
+gotatun-packet = "0.1"
+gotatun-crypto = { version = "0.1", default-features = false, features = ["ring"] }
+spake2 = "0.4"
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+mdns-sd = "0.22"
+directories = "6"
+gethostname = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

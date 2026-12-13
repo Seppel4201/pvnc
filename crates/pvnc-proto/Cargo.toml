@@ -1,0 +1,12 @@
+[package]
+name = "pvnc-proto"
+description = "Wire protocol: messages, video fragmentation and reassembly"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
