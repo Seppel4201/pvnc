@@ -112,7 +112,7 @@ fn send(inputs: &[INPUT]) {
     if sent as usize != inputs.len() {
         // Blocked by UIPI: the foreground window belongs to an elevated process.
         tracing::debug!(
-            "SendInput: {sent} von {} Eingaben angenommen (Fenster mit Adminrechten im Vordergrund?)",
+            "SendInput: {sent} of {} inputs accepted (window with admin rights in front?)",
             inputs.len()
         );
     }

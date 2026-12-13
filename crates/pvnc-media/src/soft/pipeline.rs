@@ -69,7 +69,7 @@ impl HostStream {
                         let (sw, sh) = cap.size();
                         let size = fit_size(sw as u32, sh as u32, cfg.max_width, cfg.max_height);
                         let enc = new_encoder(cfg.bitrate_bps, cfg.fps.max(1))?;
-                        tracing::info!(sw, sh, w = size.0, h = size.1, "Aufnahme gestartet");
+                        tracing::info!(sw, sh, w = size.0, h = size.1, "capture started");
                         Ok((cap, enc, size))
                     });
                     let (cap, enc, size) = match setup {
@@ -85,11 +85,11 @@ impl HostStream {
                     let size = (size.0 as usize, size.1 as usize);
                     let (fps, cursor) = (cfg.fps.max(1), cfg.show_cursor);
                     if let Err(e) = run(cap, enc, size, fps, cursor, &shared, tx) {
-                        tracing::error!("Bildschirmaufnahme beendet: {e:#}");
+                        tracing::error!("screen capture ended: {e:#}");
                     }
                 })?
         };
-        let (width, height) = ready_rx.recv().context("Aufnahme-Thread beendet")??;
+        let (width, height) = ready_rx.recv().context("capture thread ended")??;
         Ok((
             Self {
                 shared,
@@ -185,7 +185,7 @@ fn run(
     drop(to_enc);
     enc_thread
         .join()
-        .map_err(|_| anyhow::anyhow!("Encoder-Thread abgestürzt"))?
+        .map_err(|_| anyhow::anyhow!("encoder thread crashed"))?
 }
 
 fn encode_loop(
@@ -224,7 +224,7 @@ fn encode_loop(
         if last_log.elapsed() > Duration::from_secs(5) {
             let ms = |d: Duration| d.as_secs_f64() * 1000.0 / timed as f64;
             tracing::debug!(
-                "pro Frame: Aufnahme+Umrechnung {:.1} ms, Kodierung {:.1} ms",
+                "per frame: capture+conversion {:.1} ms, encoding {:.1} ms",
                 ms(timing[0]),
                 ms(timing[1]),
             );

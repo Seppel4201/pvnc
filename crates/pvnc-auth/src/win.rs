@@ -57,7 +57,7 @@ pub fn verify(user: &str, password: &str) -> Result<bool> {
     }
     pw.fill(0);
     if !ok {
-        tracing::debug!(user, "Anmeldung abgelehnt");
+        tracing::debug!(user, "login refused");
     }
     Ok(ok)
 }

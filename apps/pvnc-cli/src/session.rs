@@ -46,12 +46,12 @@ async fn candidates(device: &pvnc_pair::TrustedDevice, key: PeerKey) -> Vec<Sock
 
 async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
     let Some(device) = crate::known_device(ctx, host) else {
-        bail!("Bei „{host}“ noch nicht angemeldet. Erst `pvnc login` ausführen.")
+        bail!("Not logged in to “{host}” yet. Run `pvnc login` first.")
     };
-    let key = device.key().context("ungültiger Schlüssel")?;
+    let key = device.key().context("invalid key")?;
     let addrs = candidates(&device, key).await;
     if addrs.is_empty() {
-        bail!("„{}“ wurde im Netz nicht gefunden", device.name);
+        bail!("“{}” was not found on the network", device.name);
     }
 
     let mut connected = None;
@@ -70,7 +70,7 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
         match ep.connect(*addr, key, Duration::from_millis(1500)).await {
             Ok(()) => {
                 println!(
-                    "WireGuard-Verbindung zu „{}“ ({addr}) in {:.1} ms",
+                    "WireGuard connection to “{}” ({addr}) in {:.1} ms",
                     device.name,
                     t0.elapsed().as_secs_f64() * 1000.0
                 );
@@ -116,7 +116,7 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
                     _ => {}
                 }
             }
-            Err("Verbindung geschlossen".to_owned())
+            Err("connection closed".to_owned())
         })
         .await;
         match wait {
@@ -130,9 +130,9 @@ async fn connect(ctx: &Ctx, host: &str, max: (u32, u32)) -> Result<Connected> {
                     height,
                 });
             }
-            Ok(Err(message)) => bail!("Der Host konnte die Sitzung nicht starten: {message}"),
+            Ok(Err(message)) => bail!("The host could not start the session: {message}"),
             Err(_) if Instant::now() > deadline => {
-                bail!("Der Host antwortet nicht auf die Sitzungsanfrage")
+                bail!("The host does not answer the session request")
             }
             Err(_) => retry = (retry * 2).min(Duration::from_secs(2)),
         }
@@ -151,7 +151,7 @@ pub fn view(rt: tokio::runtime::Runtime, ctx: Ctx, host: &str) -> Result<()> {
         title: format!("PVNC – {}", conn.name),
         video_width: conn.width,
         video_height: conn.height,
-        frames: frame_rx,
+        source: pvnc_viewer::Source::Video(frame_rx),
         events: Box::new(move |e| {
             let _ = ui_tx.send(e);
         }),
@@ -249,7 +249,7 @@ async fn run_session(
                 }
                 send(Datagram::Control(Control::Ping { id: ping_id, sent_us: start.elapsed().as_micros() as u64 })).await?;
                 if last_rx.elapsed() > Duration::from_secs(3) {
-                    bail!("Verbindung verloren");
+                    bail!("connection lost");
                 }
                 // While the decoder waits for a keyframe, keep asking.
                 if reasm.awaiting_keyframe() && start.elapsed() > Duration::from_millis(500) {
@@ -263,7 +263,7 @@ async fn run_session(
                 let mbit = bytes as f64 * 8.0 / 1e6;
                 if headless {
                     println!(
-                        "{n_frames:>3} fps  {mbit:>6.1} Mbit/s  RTT {rtt:>5.2} ms  verloren {}  übersprungen {}",
+                        "{n_frames:>3} fps  {mbit:>6.1} Mbit/s  RTT {rtt:>5.2} ms  lost {}  skipped {}",
                         s.lost, s.skipped
                     );
                 }
@@ -314,7 +314,7 @@ async fn run_session(
     if headless {
         let s = reasm.stats;
         println!(
-            "Ende: {} Frames, {} verloren, {} übersprungen",
+            "End: {} frames, {} lost, {} skipped",
             s.frames, s.lost, s.skipped
         );
     }

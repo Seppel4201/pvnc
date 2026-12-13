@@ -1,0 +1,17 @@
+[package]
+name = "pvnc-rfb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "VNC (RFB) client for the screen sharing built into the target OS, e.g. macOS Screen Sharing"
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+rand.workspace = true
+# Apple's login (security type 30): Diffie-Hellman, MD5 of the secret, AES-128.
+num-bigint = "0.4"
+md-5 = "0.10"
+aes = "0.8"
+flate2 = "1"

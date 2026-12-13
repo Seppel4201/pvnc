@@ -27,7 +27,7 @@ pub fn verify(user: &str, password: &str) -> Result<bool> {
     #[cfg(windows)]
     return win::verify(user, password);
     #[cfg(not(any(unix, windows)))]
-    anyhow::bail!("Anmeldung wird auf diesem System nicht unterstützt");
+    anyhow::bail!("logins are not supported on this system");
 }
 
 /// Name of the account this program runs as (shown as a hint on the host).

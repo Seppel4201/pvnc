@@ -22,8 +22,8 @@ impl TargetOs {
     /// Where to paste the command.
     pub fn shell(self) -> &'static str {
         match self {
-            Self::Windows => "PowerShell (Startmenü › „PowerShell“)",
-            Self::MacOs => "Terminal (Programme › Dienstprogramme › Terminal)",
+            Self::Windows => "PowerShell (Start menu › “PowerShell”)",
+            Self::MacOs => "Terminal (Applications › Utilities › Terminal)",
             Self::Linux => "Terminal",
         }
     }
@@ -56,7 +56,7 @@ mod tests {
                     .find(|w| w.starts_with(SITE))
                     .and_then(|u| u.strip_prefix(&format!("{SITE}/")))
                     .unwrap();
-                assert!(root.join(script).exists(), "{script} fehlt in site/");
+                assert!(root.join(script).exists(), "{script} is missing in site/");
                 assert_eq!(c.contains("SHARE") || c.contains("--share"), share);
             }
         }

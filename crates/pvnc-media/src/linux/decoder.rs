@@ -20,7 +20,7 @@ impl H264Decoder {
 
     /// Decode one Annex-B access unit. Returns the decoded frames (0 or 1).
     pub fn decode(&mut self, annexb: &[u8]) -> Result<Vec<Nv12Frame>> {
-        let Some(yuv) = self.dec.decode(annexb).context("H.264 dekodieren")? else {
+        let Some(yuv) = self.dec.decode(annexb).context("decode H.264")? else {
             return Ok(Vec::new());
         };
         Ok(vec![i420_to_nv12(&yuv)])

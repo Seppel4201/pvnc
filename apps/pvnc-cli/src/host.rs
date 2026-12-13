@@ -39,14 +39,14 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
     let (endpoint, mut events) =
         pvnc_net::Endpoint::bind(bind, ctx.identity.clone(), ctx.trust.clone()).await?;
     let _adv = Advertiser::start(&ctx.name, port, &my_key)
-        .map_err(|e| tracing::warn!("mDNS nicht verfügbar: {e:#}"))
+        .map_err(|e| tracing::warn!("mDNS not available: {e:#}"))
         .ok();
     // Answers the "scan" of viewers on networks without multicast (and other VLANs).
     let _probe = pvnc_discovery::Responder::start(&ctx.name, port, &my_key)
-        .map_err(|e| tracing::warn!("Netzwerk-Scan-Antwort nicht verfügbar: {e:#}"))
+        .map_err(|e| tracing::warn!("network scan answer not available: {e:#}"))
         .ok();
 
-    println!("PVNC-Host „{}“ läuft auf Port {port}", ctx.name);
+    println!("PVNC host “{}” running on port {port}", ctx.name);
     println!("Fingerprint: {}", fingerprint(&my_key));
     if opts.bench_mbit.is_none() {
         check_permissions();
@@ -68,7 +68,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
         let ev = tokio::select! {
             ev = events.recv() => match ev { Some(e) => e, None => return Ok(()) },
             Some(version) = updated_rx.recv() => {
-                println!("Update auf Version {version} installiert, starte neu …");
+                println!("Update to version {version} installed, restarting …");
                 end_session(&ctx, &endpoint, &mut session);
                 restart_after_update();
             }
@@ -79,7 +79,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
             }
             _ = tick.tick() => {
                 if session.as_ref().is_some_and(|s| s.last_seen.elapsed() > VIEWER_TIMEOUT) {
-                    println!("Viewer antwortet nicht mehr, Sitzung beendet");
+                    println!("Viewer stopped answering, session ended");
                     end_session(&ctx, &endpoint, &mut session);
                 }
                 unused.retain(|(p, at)| {
@@ -96,7 +96,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
         match ev {
             Event::PeerUp(k) => {
                 let name = ctx.trust.get(&k).map(|d| d.name).unwrap_or_default();
-                println!("Verbunden: {name} ({})", fingerprint(&k));
+                println!("Connected: {name} ({})", fingerprint(&k));
             }
             Event::PeerDown(k) => {
                 if session.as_ref().is_some_and(|s| s.peer == k) {
@@ -151,7 +151,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                             Ok(s) => {
                                 unused.retain(|(p, _)| *p != peer);
                                 println!(
-                                    "Sitzung gestartet von {viewer_name}: {}x{} @ {} fps",
+                                    "Session started by {viewer_name}: {}x{} @ {} fps",
                                     s.width, s.height, opts.fps
                                 );
                                 endpoint
@@ -162,7 +162,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                             }
                             Err(e) => {
                                 let msg = format!("{e:#}");
-                                eprintln!("Sitzung konnte nicht gestartet werden: {msg}");
+                                eprintln!("Could not start the session: {msg}");
                                 let err = Control::SessionError {
                                     message: msg.clone(),
                                 };
@@ -188,7 +188,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                     }
                     Datagram::Control(Control::Bye) => {
                         if session.as_ref().is_some_and(|s| s.peer == peer) {
-                            println!("Sitzung beendet");
+                            println!("Session ended");
                             end_session(&ctx, &endpoint, &mut session);
                         }
                     }
@@ -202,7 +202,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                         }
                         update_tried.push(version.clone());
                         println!(
-                            "Der Viewer hat Version {version} (hier {}), aktualisiere …",
+                            "The viewer has version {version} (here {}), updating …",
                             pvnc_update::current_version()
                         );
                         let notice = Control::Updating {
@@ -219,7 +219,7 @@ pub async fn run(ctx: Ctx, opts: Options) -> Result<()> {
                                 Ok(_) => {
                                     let _ = tx.send(version);
                                 }
-                                Err(e) => eprintln!("Update auf {version} fehlgeschlagen: {e:#}"),
+                                Err(e) => eprintln!("Update to {version} failed: {e:#}"),
                             }
                         });
                     }
@@ -250,9 +250,9 @@ async fn start_logins(
     let listener = TcpListener::bind(SocketAddr::new(ip, port)).await?;
     match pvnc_auth::current_user() {
         Some(user) => {
-            println!("Anmeldung mit Benutzername und Passwort dieses Rechners (z. B. „{user}“).")
+            println!("Log in with a user name and password of this computer (e.g. “{user}”).")
         }
-        None => println!("Anmeldung mit Benutzername und Passwort dieses Rechners."),
+        None => println!("Log in with a user name and password of this computer."),
     }
     let trust = ctx.trust.clone();
     let identity = ctx.identity.clone();
@@ -269,7 +269,7 @@ async fn start_logins(
                     match r {
                         Ok(ok) => ok,
                         Err(e) => {
-                            eprintln!("Passwortprüfung fehlgeschlagen: {e:#}");
+                            eprintln!("Password check failed: {e:#}");
                             false
                         }
                     }
@@ -285,12 +285,12 @@ async fn start_logins(
             match trust.add(t) {
                 Ok(()) => {
                     let how = if req.keep {
-                        "angemeldet bleiben"
+                        "stays logged in"
                     } else {
-                        "einmalig"
+                        "one time"
                     };
                     println!(
-                        "Angemeldet: „{}“ als {} ({how}, {})",
+                        "Logged in: “{}” as {} ({how}, {})",
                         req.name,
                         req.user,
                         fingerprint(&req.key)
@@ -299,11 +299,11 @@ async fn start_logins(
                         let _ = temporary.send(req.key);
                     }
                 }
-                Err(e) => eprintln!("Speichern fehlgeschlagen: {e:#}"),
+                Err(e) => eprintln!("Saving failed: {e:#}"),
             }
         };
         if let Err(e) = pvnc_pair::serve_logins(listener, identity, name, check, granted).await {
-            eprintln!("Anmeldung nicht mehr möglich: {e:#}");
+            eprintln!("Logins no longer possible: {e:#}");
         }
     });
     Ok(())
@@ -319,7 +319,7 @@ fn restart_after_update() -> ! {
     match std::env::current_exe().map(|exe| std::process::Command::new(exe).args(&args).spawn()) {
         Ok(Ok(_)) => std::process::exit(0),
         Ok(Err(e)) | Err(e) => {
-            eprintln!("Neustart fehlgeschlagen, bitte pvnc neu starten: {e}");
+            eprintln!("Restart failed, please start pvnc again: {e}");
             std::process::exit(1)
         }
     }
@@ -359,7 +359,7 @@ fn check_permissions() {
 fn check_permissions() {
     // Wayland: the desktop asks for screen sharing now rather than at the first connection.
     if let Err(e) = pvnc_media::linux::prepare_host() {
-        eprintln!("Bildschirmfreigabe nicht möglich: {e:#}");
+        eprintln!("Screen sharing not possible: {e:#}");
     }
 }
 
@@ -484,7 +484,7 @@ impl Session {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     async fn start_screen(_: &Endpoint, _: PeerKey, _: &Options, _: u32, _: u32) -> Result<Self> {
         anyhow::bail!(
-            "Bildschirmfreigabe ist auf diesem Betriebssystem noch nicht umgesetzt (nur --bench)"
+            "screen sharing is not implemented on this operating system yet (only --bench)"
         )
     }
 

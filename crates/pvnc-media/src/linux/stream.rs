@@ -53,7 +53,7 @@ impl Drop for ShmSegment {
 impl Capture {
     fn open() -> Result<Self> {
         let (conn, screen_num) = x11rb::connect(None).context(
-            "keine X11-Anzeige gefunden (Variable DISPLAY fehlt oder der X-Server ist nicht erreichbar)",
+            "no X11 display found (DISPLAY is not set or the X server cannot be reached)",
         )?;
         let screen = &conn.setup().roots[screen_num];
         let (root, width, height) = (
@@ -68,12 +68,12 @@ impl Capture {
             .find(|f| f.depth == screen.root_depth)
             .map(|f| f.bits_per_pixel);
         if bpp != Some(32) {
-            bail!("nicht unterstützte Farbtiefe ({} bit)", screen.root_depth);
+            bail!("unsupported color depth ({} bit)", screen.root_depth);
         }
         let shm = match Self::attach_shm(&conn, width * height * 4) {
             Ok(s) => Some(s),
             Err(e) => {
-                tracing::warn!("MIT-SHM nicht verfügbar, nutze langsamere Aufnahme: {e:#}");
+                tracing::warn!("MIT-SHM not available, using slower capture: {e:#}");
                 None
             }
         };
@@ -97,7 +97,7 @@ impl Capture {
         let v = conn.shm_query_version()?.reply()?;
         if (v.major_version, v.minor_version) < (1, 2) {
             bail!(
-                "MIT-SHM {}.{} ohne fd-Übergabe",
+                "MIT-SHM {}.{} without fd passing",
                 v.major_version,
                 v.minor_version
             );

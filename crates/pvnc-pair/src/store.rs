@@ -71,7 +71,7 @@ impl TrustStore {
     pub fn open_in_dir(dir: &Path) -> Result<Self> {
         let legacy = dir.join(LEGACY_TRUST_FILE);
         match std::fs::remove_file(&legacy) {
-            Ok(()) => tracing::info!("alte Kopplungen entfernt, Geräte melden sich neu an"),
+            Ok(()) => tracing::info!("old pairings removed, devices log in again"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(e).with_context(|| format!("remove {}", legacy.display()));

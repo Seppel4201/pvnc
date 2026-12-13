@@ -1,7 +1,9 @@
-//! GPU presenter for NV12 frames (Windows, and any platform without a native video layer).
+//! GPU presenter for NV12 video frames (Windows, Linux) and for BGRA pictures (VNC, every
+//! platform).
 //!
 //! The two NV12 planes are uploaded as textures; a fragment shader converts BT.709
-//! YCbCr to RGB and scales with bilinear filtering into the letterboxed window.
+//! YCbCr to RGB and scales with bilinear filtering into the letterboxed window. BGRA
+//! pictures are uploaded as one texture, only the changed area each time.
 
 use std::sync::Arc;
 
@@ -10,7 +12,7 @@ use pvnc_media::Nv12Frame;
 use winit::window::Window;
 
 const SHADER: &str = r#"
-struct Params { scale: vec2<f32>, _pad: vec2<f32> };
+struct Params { scale: vec2<f32>, mode: f32, _pad: f32 };
 @group(0) @binding(0) var y_tex: texture_2d<f32>;
 @group(0) @binding(1) var uv_tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -30,8 +32,13 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let px = textureSample(y_tex, samp, in.uv);
+    if (params.mode > 0.5) {
+        // A finished picture (BGRA texture): show as is.
+        return vec4<f32>(px.rgb, 1.0);
+    }
     // BT.709, limited ("video") range, as produced by hardware encoders.
-    let y = (textureSample(y_tex, samp, in.uv).r - 16.0 / 255.0) * (255.0 / 219.0);
+    let y = (px.r - 16.0 / 255.0) * (255.0 / 219.0);
     let c = (textureSample(uv_tex, samp, in.uv).rg - vec2<f32>(128.0 / 255.0)) * (255.0 / 224.0);
     let r = y + 1.5748 * c.y;
     let g = y - 0.1873 * c.x - 0.4681 * c.y;
@@ -45,6 +52,8 @@ struct Planes {
     uv: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     size: (u32, u32),
+    /// `y` holds a BGRA picture; `uv` is unused.
+    bgra: bool,
 }
 
 pub struct Renderer {
@@ -78,13 +87,13 @@ impl Renderer {
                 ..Default::default()
             })
             .await
-            .context("keine passende Grafikkarte")?;
+            .context("no suitable graphics card")?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await?;
         // Log GPU validation errors instead of panicking the presenter thread.
         device.on_uncaptured_error(std::sync::Arc::new(|e| {
-            tracing::error!("GPU-Fehler: {e}");
+            tracing::error!("GPU error: {e}");
         }));
 
         let caps = surface.get_capabilities(&adapter);
@@ -140,7 +149,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -204,8 +213,12 @@ impl Renderer {
         })
     }
 
-    fn ensure_planes(&mut self, w: u32, h: u32) {
-        if self.planes.as_ref().is_some_and(|p| p.size == (w, h)) {
+    fn ensure_planes(&mut self, w: u32, h: u32, bgra: bool) {
+        if self
+            .planes
+            .as_ref()
+            .is_some_and(|p| p.size == (w, h) && p.bgra == bgra)
+        {
             return;
         }
         let tex = |label, width, height, format| {
@@ -225,13 +238,22 @@ impl Renderer {
                 texture_binding_view_dimension: None,
             })
         };
-        let y = tex("y", w, h, wgpu::TextureFormat::R8Unorm);
-        let uv = tex(
-            "uv",
-            w.div_ceil(2),
-            h.div_ceil(2),
-            wgpu::TextureFormat::Rg8Unorm,
-        );
+        let (y, uv) = if bgra {
+            (
+                tex("bgra", w, h, wgpu::TextureFormat::Bgra8Unorm),
+                tex("unused", 1, 1, wgpu::TextureFormat::Rg8Unorm),
+            )
+        } else {
+            (
+                tex("y", w, h, wgpu::TextureFormat::R8Unorm),
+                tex(
+                    "uv",
+                    w.div_ceil(2),
+                    h.div_ceil(2),
+                    wgpu::TextureFormat::Rg8Unorm,
+                ),
+            )
+        };
         let yv = y.create_view(&Default::default());
         let uvv = uv.create_view(&Default::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -261,11 +283,48 @@ impl Renderer {
             uv,
             bind_group,
             size: (w, h),
+            bgra,
         });
     }
 
+    /// Upload the changed area `(x, y, w, h)` of a BGRA picture of `width` x `height`
+    /// pixels (`width * 4` bytes per row).
+    pub fn upload_bgra(&mut self, width: u32, height: u32, data: &[u8], area: [u32; 4]) {
+        let fresh = !self
+            .planes
+            .as_ref()
+            .is_some_and(|p| p.bgra && p.size == (width, height));
+        self.ensure_planes(width, height, true);
+        let Some(p) = &self.planes else { return };
+        // A new texture starts empty: fill all of it.
+        let [x, y, w, h] = if fresh { [0, 0, width, height] } else { area };
+        if w == 0 || h == 0 {
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &p.y,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: (y as u64 * width as u64 + x as u64) * 4,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn upload(&mut self, f: &Nv12Frame) {
-        self.ensure_planes(f.width, f.height);
+        self.ensure_planes(f.width, f.height, false);
         let Some(p) = &self.planes else { return };
         let write = |tex: &wgpu::Texture, data: &[u8], width, height| {
             self.queue.write_texture(
@@ -320,7 +379,8 @@ impl Renderer {
             let (vw, vh) = (p.size.0 as f32, p.size.1 as f32);
             let (ww, wh) = (size.width as f32, size.height as f32);
             let s = (ww / vw).min(wh / vh);
-            let scale = [vw * s / ww, vh * s / wh, 0.0, 0.0];
+            let mode = if p.bgra { 1.0 } else { 0.0 };
+            let scale = [vw * s / ww, vh * s / wh, mode, 0.0];
             let bytes: Vec<u8> = scale.iter().flat_map(|v| v.to_le_bytes()).collect();
             self.queue.write_buffer(&self.params, 0, &bytes);
         }

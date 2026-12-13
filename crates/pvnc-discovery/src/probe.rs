@@ -34,7 +34,7 @@ pub struct Responder {
 impl Responder {
     pub fn start(name: &str, port: u16, key: &PeerKey) -> Result<Self> {
         let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PROBE_PORT))
-            .with_context(|| format!("UDP-Port {PROBE_PORT} belegt"))?;
+            .with_context(|| format!("UDP port {PROBE_PORT} in use"))?;
         sock.set_read_timeout(Some(Duration::from_millis(200)))?;
         let answer = encode_answer(name, port, key);
         let stop = Arc::new(AtomicBool::new(false));
@@ -151,13 +151,13 @@ impl std::str::FromStr for Net {
     fn from_str(s: &str) -> Result<Self> {
         let s = s.trim();
         let (addr, prefix) = match s.split_once('/') {
-            Some((a, p)) => (a, p.trim().parse::<u8>().context("ungültige Präfixlänge")?),
+            Some((a, p)) => (a, p.trim().parse::<u8>().context("invalid prefix length")?),
             None => (s, 32),
         };
-        let addr: Ipv4Addr = addr.trim().parse().context("ungültige IPv4-Adresse")?;
+        let addr: Ipv4Addr = addr.trim().parse().context("invalid IPv4 address")?;
         anyhow::ensure!(
             (22..=32).contains(&prefix),
-            "Netz zu groß: höchstens /22 (1024 Adressen)"
+            "network too large: at most /22 (1024 addresses)"
         );
         Ok(Self { addr, prefix })
     }

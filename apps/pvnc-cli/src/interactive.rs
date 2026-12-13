@@ -19,17 +19,17 @@ fn ask(prompt: &str) -> Result<String> {
 
 /// Keep the console window open so the user can read the last message.
 pub fn pause() {
-    let _ = ask("\nEnter drücken zum Beenden …");
+    let _ = ask("\nPress Enter to quit …");
 }
 
 pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
-    println!("PVNC – schneller Remote-Desktop");
+    println!("PVNC – fast remote desktop");
     println!(
-        "Dieses Gerät: {} ({})\n",
+        "This device: {} ({})\n",
         ctx.name,
         fingerprint(&ctx.identity.public_key())
     );
-    println!("Suche Geräte im lokalen Netz …");
+    println!("Searching for devices on the local network …");
     let hosts = rt
         .block_on(discover(Duration::from_secs(2)))
         .unwrap_or_default();
@@ -63,14 +63,10 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
     }
 
     if options.is_empty() {
-        println!("Kein Gerät gefunden.");
+        println!("No device found.");
     } else {
         for (i, (name, addr, _, stays)) in options.iter().enumerate() {
-            let state = if *stays {
-                "angemeldet"
-            } else {
-                "Anmeldung nötig"
-            };
+            let state = if *stays { "logged in" } else { "login needed" };
             println!(
                 "  {}) {name}  {}  [{state}]",
                 i + 1,
@@ -81,12 +77,12 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
     let can_host = cfg!(any(target_os = "macos", target_os = "linux", windows));
     let choice = loop {
         let keyboard = Settings::load(&ctx.dir).keyboard;
-        println!("  i) IP-Adresse von Hand eingeben");
+        println!("  i) Enter an IP address");
         if can_host {
-            println!("  h) Diesen Rechner freigeben (Host)");
+            println!("  h) Share this computer (host)");
         }
-        println!("  t) Tastatur umschalten, jetzt: {}", keyboard.describe());
-        let choice = ask("\nAuswahl: ")?;
+        println!("  t) Switch keyboard, now: {}", keyboard.describe());
+        let choice = ask("\nChoice: ")?;
         if !choice.eq_ignore_ascii_case("t") {
             break choice;
         }
@@ -97,11 +93,11 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
         let mut settings = Settings::load(&ctx.dir);
         settings.keyboard = keyboard;
         settings.save(&ctx.dir)?;
-        println!("\nTastatur: {}\n", keyboard.describe());
+        println!("\nKeyboard: {}\n", keyboard.describe());
     };
     match choice.as_str() {
         "h" | "H" if can_host => {
-            println!("\nStarte die Freigabe. Beenden mit Strg+C.\n");
+            println!("\nStarting to share. Stop with Ctrl+C.\n");
             return rt.block_on(crate::host::run(
                 ctx,
                 crate::host::Options {
@@ -113,7 +109,7 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
             ));
         }
         "i" | "I" => {
-            let ip = ask("IP-Adresse des Hosts: ")?;
+            let ip = ask("IP address of the host: ")?;
             let name = crate::ensure_login_in_terminal(&rt, &ctx, &ip, None)?;
             return session::view(rt, ctx, &name);
         }
@@ -124,13 +120,13 @@ pub fn run(rt: tokio::runtime::Runtime, ctx: Ctx) -> Result<()> {
         .parse()
         .ok()
         .filter(|n| (1..=options.len()).contains(n))
-        .context("ungültige Auswahl")?;
+        .context("invalid choice")?;
     let (name, addr, key, _) = options[idx - 1].clone();
     let target = match key.and_then(|k| ctx.trust.get(&k)) {
         Some(_) => name,
-        None => addr.context("Gerät hat keine Adresse")?,
+        None => addr.context("device has no address")?,
     };
     let name = crate::ensure_login_in_terminal(&rt, &ctx, &target, key)?;
-    println!("\nVerbinde mit „{name}“ …");
+    println!("\nConnecting to “{name}” …");
     session::view(rt, ctx, &name)
 }

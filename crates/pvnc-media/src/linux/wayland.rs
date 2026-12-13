@@ -92,7 +92,7 @@ impl Capture {
             bail!("PipeWire: {e}");
         }
         if timeout.timed_out() {
-            bail!("PipeWire liefert keine Bilder");
+            bail!("PipeWire delivers no frames");
         }
         cap.size = slot.size;
         super::wayland_input::set_stream_size(slot.size.0, slot.size.1);
@@ -116,7 +116,7 @@ impl Capturer for Capture {
         if slot.seq != self.seq {
             if slot.size != self.size {
                 bail!(
-                    "Bildschirmauflösung geändert ({}x{} -> {}x{}), Sitzung wird neu aufgebaut",
+                    "screen resolution changed ({}x{} -> {}x{}), restarting the session",
                     self.size.0,
                     self.size.1,
                     slot.size.0,

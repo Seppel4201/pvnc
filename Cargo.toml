@@ -17,6 +17,7 @@ pvnc-media = { path = "crates/pvnc-media" }
 pvnc-viewer = { path = "crates/pvnc-viewer" }
 pvnc-auth = { path = "crates/pvnc-auth" }
 pvnc-update = { path = "crates/pvnc-update" }
+pvnc-rfb = { path = "crates/pvnc-rfb" }
 
 anyhow = "1"
 thiserror = "2"
