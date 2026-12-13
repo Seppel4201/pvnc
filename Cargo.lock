@@ -3266,7 +3266,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "pvnc-auth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3305,7 +3305,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-discovery"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-pair"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3384,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "postcard",
@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-update"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ring",
@@ -3407,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "pvnc-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytes",

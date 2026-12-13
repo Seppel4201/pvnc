@@ -34,6 +34,15 @@ jobs:
       - name: Linux-Bibliotheken (PipeWire für Wayland)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev
+      # Self-updates fetch release "v<version>", so the tag must match the program.
+      - name: Tag matches version
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME passt nicht zur Version $v in Cargo.toml"
+            exit 1
+          fi
       - run: cargo test --all
       - run: cargo build --release --locked
       - name: Package
