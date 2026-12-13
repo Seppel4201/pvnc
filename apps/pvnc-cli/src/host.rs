@@ -223,7 +223,15 @@ fn check_permissions() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn check_permissions() {
+    // Wayland: the desktop asks for screen sharing now rather than at the first connection.
+    if let Err(e) = pvnc_media::linux::prepare_host() {
+        eprintln!("Bildschirmfreigabe nicht möglich: {e:#}");
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn check_permissions() {}
 
 enum Source {

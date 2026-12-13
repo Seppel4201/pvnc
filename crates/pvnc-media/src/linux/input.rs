@@ -19,7 +19,7 @@ const MOTION: u8 = 6;
 const EVDEV_OFFSET: u16 = 8;
 const SHIFT_L: Keycode = 42 + 8;
 
-pub struct Injector {
+pub struct X11Injector {
     conn: Option<RustConnection>,
     root: Window,
     size: (u16, u16),
@@ -29,7 +29,7 @@ pub struct Injector {
     keymap: Keymap,
 }
 
-impl Injector {
+impl X11Injector {
     /// Without an X display (or XTEST) input is ignored and a warning is logged.
     pub fn new(_display_id: Option<u32>) -> Self {
         let conn = match Self::connect() {
@@ -193,7 +193,7 @@ impl Injector {
     }
 }
 
-impl Drop for Injector {
+impl Drop for X11Injector {
     fn drop(&mut self) {
         let _ = self.try_inject(&InputEvent::ReleaseAll);
         if let Some(c) = &self.conn {
@@ -204,7 +204,7 @@ impl Drop for Injector {
 }
 
 /// Unicode character -> X11 keysym (Latin-1 directly, everything else via 0x0100_0000 + code point).
-fn char_to_keysym(ch: char) -> Keysym {
+pub(super) fn char_to_keysym(ch: char) -> Keysym {
     match ch as u32 {
         cp @ (0x20..=0x7E | 0xA0..=0xFF) => cp,
         0x0A | 0x0D => 0xFF0D, // Return

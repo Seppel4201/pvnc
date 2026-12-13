@@ -17,11 +17,8 @@ use crate::{EncodedFrame, StreamConfig};
 impl HostStream {
     /// Start capturing and encoding. Encoded frames arrive on the returned channel.
     pub fn start(cfg: &StreamConfig) -> Result<(Self, mpsc::Receiver<EncodedFrame>)> {
-        if std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland") {
-            bail!(
-                "Diese Sitzung läuft unter Wayland. Bildschirmfreigabe geht unter Linux bisher nur \
-                 in einer X11-Sitzung (beim Anmelden „Xorg“ bzw. „X11“ wählen)."
-            );
+        if super::portal::is_wayland() {
+            return Self::start_with(super::wayland::Capture::open, cfg);
         }
         Self::start_with(Capture::open, cfg)
     }

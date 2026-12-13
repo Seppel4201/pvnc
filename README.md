@@ -55,20 +55,24 @@ Klassisches VNC schickt Bildkacheln über TCP. Bei Bewegung ruckelt es, und ein 
 |---|---|---|
 | **Windows** 10/11 (64 Bit) | [`pvnc-windows-x64.zip`](../../releases/latest/download/pvnc-windows-x64.zip) | Einzelne exe, keine Installation |
 | **macOS** (Apple Silicon) | [`pvnc-macos-arm64.zip`](../../releases/latest/download/pvnc-macos-arm64.zip) | Beim ersten Start: Rechtsklick > Öffnen |
-| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | Host derzeit in X11-Sitzungen |
+| **Linux** (x86-64) | [`pvnc-linux-x64.tar.gz`](../../releases/latest/download/pvnc-linux-x64.tar.gz) | X11 und Wayland, braucht PipeWire (bei aktuellen Distributionen dabei) |
 
 Alle Versionen stehen unter [Releases](../../releases). Entpacken und `pvnc` bzw. `pvnc.exe` starten, ein Doppelklick genügt.
 
 > **macOS:** Das Programm ist noch nicht von Apple signiert. Öffne es beim ersten Mal per Rechtsklick > Öffnen, oder führe im Terminal `xattr -d com.apple.quarantine pvnc` aus. Der Host braucht die Berechtigungen **Bildschirmaufnahme** und **Bedienungshilfen** (Systemeinstellungen > Datenschutz & Sicherheit).
+
+> **Linux mit Wayland:** Beim Start des Hosts fragt der Desktop einmal, ob der Bildschirm und die Eingabe freigegeben werden dürfen. Die Erlaubnis wird gespeichert.
+
+> **Windows:** Beim ersten Start des Hosts fragt die Windows-Firewall nach. Für „Private Netzwerke“ erlauben. Fenster mit Administratorrechten nehmen Eingaben nur an, wenn auch pvnc als Administrator läuft.
 
 ### Stand der Plattformen
 
 | System | Steuern (Viewer) | Gesteuert werden (Host) |
 |---|:---:|---|
 | macOS (Apple Silicon) | ✅ | ✅ ScreenCaptureKit + VideoToolbox (Hardware) |
-| Windows 10/11 | ✅ | 🚧 in Arbeit |
+| Windows 10/11 | ✅ | ✅ Desktop Duplication + OpenH264 |
 | Linux, X11 | ✅ | ✅ X11 (MIT-SHM) + OpenH264 |
-| Linux, Wayland | ✅ | 🚧 in Arbeit, bis dahin eine X11-Sitzung wählen |
+| Linux, Wayland | ✅ | ✅ Desktop-Portal + PipeWire (GNOME, KDE; bei wlroots nur Bild) |
 
 ## In einer Minute verbunden
 
@@ -122,7 +126,7 @@ Für Spiele, oder wenn beide Seiten dasselbe Layout haben, gibt es den Modus **T
 
 ## Selbst bauen
 
-Voraussetzung: [Rust](https://rustup.rs) 1.95 oder neuer, unter Linux zusätzlich ein C++-Compiler.
+Voraussetzung: [Rust](https://rustup.rs) 1.95 oder neuer, unter Linux zusätzlich ein C++-Compiler, clang und die PipeWire-Header (Debian/Ubuntu: `sudo apt install build-essential clang libpipewire-0.3-dev`).
 
 ```sh
 git clone https://github.com/Seppel4201/pvnc
