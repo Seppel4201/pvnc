@@ -60,7 +60,26 @@ pub struct TrustStore {
     devices: Arc<RwLock<Vec<TrustedDevice>>>,
 }
 
+/// File of the device list in the config folder.
+pub const TRUST_FILE: &str = "logins.json";
+/// Devices paired with a code or confirmation number before logins existed.
+const LEGACY_TRUST_FILE: &str = "trusted.json";
+
 impl TrustStore {
+    /// Open the device list in `dir`. Pairings from before logins existed are
+    /// deleted: every device has to log in once with the host's account.
+    pub fn open_in_dir(dir: &Path) -> Result<Self> {
+        let legacy = dir.join(LEGACY_TRUST_FILE);
+        match std::fs::remove_file(&legacy) {
+            Ok(()) => tracing::info!("alte Kopplungen entfernt, Geräte melden sich neu an"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("remove {}", legacy.display()));
+            }
+        }
+        Self::open(dir.join(TRUST_FILE))
+    }
+
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let devices = match std::fs::read(&path) {
@@ -197,6 +216,27 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_pairings_are_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = Identity::generate().public_key();
+        TrustStore::open(dir.path().join(LEGACY_TRUST_FILE))
+            .unwrap()
+            .add(TrustedDevice::new("Alt-PC", &key))
+            .unwrap();
+        let s = TrustStore::open_in_dir(dir.path()).unwrap();
+        assert!(s.get(&key).is_none());
+        assert!(!dir.path().join(LEGACY_TRUST_FILE).exists());
+        // Logins made from now on are kept.
+        s.add(TrustedDevice::new("Neu-PC", &key)).unwrap();
+        assert!(
+            TrustStore::open_in_dir(dir.path())
+                .unwrap()
+                .get(&key)
+                .is_some()
+        );
+    }
 
     #[test]
     fn persist_and_authorize() {

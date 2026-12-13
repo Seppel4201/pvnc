@@ -112,7 +112,7 @@ fn load_ctx(cli: &Cli) -> Result<Ctx> {
             .to_path_buf(),
     };
     let identity = load_or_create_identity(&dir.join("identity.key"))?;
-    let trust = TrustStore::open(dir.join("trusted.json"))?;
+    let trust = TrustStore::open_in_dir(&dir)?;
     let name = cli.name.clone().unwrap_or_else(|| {
         let h = gethostname::gethostname().to_string_lossy().into_owned();
         h.trim_end_matches(".local").to_owned()
