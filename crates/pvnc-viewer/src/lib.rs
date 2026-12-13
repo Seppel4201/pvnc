@@ -93,7 +93,31 @@ struct App {
     state: Option<State>,
 }
 
+/// The video thread. It owns the renderer (and with it a handle to the window), so it
+/// must be stopped and joined before the event loop and the window go away; otherwise
+/// the window is left behind without a message loop ("not responding" on Windows).
+struct Presenter {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Presenter {
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 struct State {
+    presenter: Presenter,
     window: Arc<Window>,
     redraw: Arc<AtomicBool>,
     video: (u32, u32),
@@ -169,13 +193,17 @@ impl ApplicationHandler for App {
         let events: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::from(opts.events);
         let redraw = Arc::new(AtomicBool::new(false));
         let video = (opts.video_width, opts.video_height);
-        if let Err(e) = start_presenter(&window, video, opts.frames, events.clone(), redraw.clone())
-        {
-            tracing::error!("Videoausgabe nicht verfügbar: {e:#}");
-            el.exit();
-            return;
-        }
+        let presenter =
+            match start_presenter(&window, video, opts.frames, events.clone(), redraw.clone()) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::error!("Videoausgabe nicht verfügbar: {e:#}");
+                    el.exit();
+                    return;
+                }
+            };
         self.state = Some(State {
+            presenter,
             window,
             redraw,
             video: (opts.video_width, opts.video_height),
@@ -268,6 +296,14 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// Tear down the video thread and the window while the event loop still runs, so
+    /// the window is really destroyed when the viewer closes.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if let Some(mut st) = self.state.take() {
+            st.presenter.shutdown();
+        }
+    }
+
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(st) = &mut self.state else { return };
         if st.stats.lock().ended {
@@ -324,7 +360,7 @@ fn start_presenter(
     frames: Receiver<Bytes>,
     events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
     _redraw: Arc<AtomicBool>,
-) -> Result<()> {
+) -> Result<Presenter> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle()?;
     let RawWindowHandle::AppKit(h) = handle.as_raw() else {
@@ -333,11 +369,19 @@ fn start_presenter(
     // SAFETY: the view belongs to `window`, which outlives the presenter thread's use
     // because the process exits when the window closes.
     let mut layer = unsafe { pvnc_media::mac::VideoLayer::attach(h.ns_view.as_ptr())? };
-    std::thread::Builder::new()
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::Builder::new()
         .name("pvnc-present".into())
         .spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError;
             let mut ok = true;
-            while let Ok(frame) = frames.recv() {
+            while !stopped.load(Ordering::Acquire) {
+                let frame = match frames.recv_timeout(Duration::from_millis(30)) {
+                    Ok(f) => f,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 let shown = layer.enqueue(&frame);
                 if !shown && ok {
                     events(ViewerEvent::RequestKeyframe);
@@ -345,7 +389,10 @@ fn start_presenter(
                 ok = shown;
             }
         })?;
-    Ok(())
+    Ok(Presenter {
+        stop,
+        thread: Some(thread),
+    })
 }
 
 #[cfg(windows)]
@@ -361,7 +408,7 @@ fn start_presenter(
     frames: Receiver<Bytes>,
     events: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
     redraw: Arc<AtomicBool>,
-) -> Result<()> {
+) -> Result<Presenter> {
     use anyhow::Context;
     use std::sync::mpsc::RecvTimeoutError;
     // The surface must be created on the main thread: Windows (winit) refuses to hand out
@@ -370,7 +417,9 @@ fn start_presenter(
     // The decoder is created on the presenter thread so that it gets its own COM (MTA)
     // apartment; the main thread is an STA on Windows. Its result is reported back.
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
-    std::thread::Builder::new()
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::Builder::new()
         .name("pvnc-present".into())
         .spawn(move || {
             let mut decoder = match Decoder::new(video.0, video.1) {
@@ -386,7 +435,7 @@ fn start_presenter(
             // After a decode error, wait for the next keyframe instead of feeding the
             // decoder P-frames whose references are gone.
             let mut synced = true;
-            loop {
+            while !stopped.load(Ordering::Acquire) {
                 let first = match frames.recv_timeout(Duration::from_millis(30)) {
                     Ok(data) => data,
                     Err(RecvTimeoutError::Timeout) => {
@@ -430,7 +479,15 @@ fn start_presenter(
                 }
             }
         })?;
-    ready_rx.recv().context("Videoausgabe-Thread beendet")?
+    let mut presenter = Presenter {
+        stop,
+        thread: Some(thread),
+    };
+    if let Err(e) = ready_rx.recv().context("Videoausgabe-Thread beendet")? {
+        presenter.shutdown();
+        return Err(e);
+    }
+    Ok(presenter)
 }
 
 /// Whether an Annex-B access unit starts a new GOP (IDR slice or SPS present).
