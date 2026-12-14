@@ -127,9 +127,10 @@ fn detect(addr: &str) -> Result<Protocol> {
                 );
             }
             anyhow::bail!(
-                "{host} has no screen sharing turned on. Mac: System Settings > General > \
-                 Sharing > Screen Sharing. Windows Pro: Settings > System > Remote Desktop. \
-                 Ubuntu: Settings > System > Remote Desktop."
+                "{host} has no screen sharing turned on, or something blocks it (VNC port \
+                 5900: {v}; RDP port 3389: {r}). Mac: System Settings > General > Sharing > \
+                 Screen Sharing. Windows Pro: Settings > System > Remote Desktop. Ubuntu: \
+                 Settings > System > Remote Desktop."
             );
         }
     }
