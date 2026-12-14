@@ -1,6 +1,7 @@
 //! `pvnc`: host and viewer in one binary.
 
 mod direct;
+mod dump;
 mod gui;
 mod host;
 mod install;

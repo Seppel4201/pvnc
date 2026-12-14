@@ -306,6 +306,8 @@ pub struct Update<'a> {
     pub resized: bool,
     /// The pointer got a new picture.
     pub cursor: Option<Cursor>,
+    /// Every rectangle of this update with its encoding, in the order received.
+    pub rects: &'a [(Rect, i32)],
 }
 
 /// Counts the bytes read, for the bandwidth display.
@@ -333,6 +335,8 @@ pub struct Connection {
     tight: tight::Tight,
     /// Encodings the server has used so far, for the log.
     seen: Vec<i32>,
+    /// The rectangles of the current update.
+    rects: Vec<(Rect, i32)>,
 }
 
 /// Connect to `addr` ("host" or "host:port") and log in with the target's account.
@@ -499,6 +503,7 @@ fn handshake(
         zbuf: Vec::new(),
         tight: tight::Tight::new(),
         seen: Vec::new(),
+        rects: Vec::new(),
     })
 }
 
@@ -554,6 +559,7 @@ impl Connection {
                         damage,
                         resized,
                         cursor,
+                        rects: &self.rects,
                     });
                     if !go_on {
                         self.input.close();
@@ -589,6 +595,7 @@ impl Connection {
         let mut damage = Rect::default();
         let mut resized = false;
         let mut cursor = None;
+        self.rects.clear();
         for _ in 0..n {
             let r = Rect {
                 x: read_u16(&mut self.reader)?,
@@ -597,6 +604,7 @@ impl Connection {
                 h: read_u16(&mut self.reader)?,
             };
             let enc = read_u32(&mut self.reader)? as i32;
+            self.rects.push((r, enc));
             if !self.seen.contains(&enc) {
                 self.seen.push(enc);
                 tracing::info!(encoding = enc, "VNC server uses encoding");

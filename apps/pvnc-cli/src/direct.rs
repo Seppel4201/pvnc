@@ -375,10 +375,15 @@ pub(crate) fn view_vnc(
         let pixels = pixels.clone();
         let stats = stats.clone();
         let updates = updates.clone();
+        let bytes = bytes.clone();
+        let mut dump = crate::dump::Dumper::from_env();
         std::thread::Builder::new()
             .name("pvnc-vnc".into())
             .spawn(move || {
                 let r = conn.run(|u| {
+                    if let Some(d) = &mut dump {
+                        d.update(u.fb, u.damage, u.rects, bytes.load(Ordering::Relaxed));
+                    }
                     if let Some(c) = u.cursor {
                         pixels.set_cursor(CursorImage {
                             width: c.width,
