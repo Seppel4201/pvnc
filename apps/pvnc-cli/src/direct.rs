@@ -80,7 +80,7 @@ fn host_only(addr: &str) -> &str {
 
 /// Find out whether the target runs RDP or VNC. RDP wins when both answer: it encrypts
 /// the whole session.
-fn detect(addr: &str) -> Result<Protocol> {
+pub fn detect(addr: &str) -> Result<Protocol> {
     if let Some(port) = explicit_port(addr) {
         return Ok(if (3389..=3399).contains(&port) {
             Protocol::Rdp

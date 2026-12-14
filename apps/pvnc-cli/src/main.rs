@@ -211,6 +211,18 @@ fn main() -> Result<()> {
                 Some(u) => u,
                 None => ask_line("User name: ")?,
             };
+            // Find out what the target speaks before asking for the password, so a
+            // connection problem shows up right away.
+            let protocol = match protocol {
+                direct::Protocol::Auto => match direct::detect(&target) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{e:#}");
+                        std::process::exit(1);
+                    }
+                },
+                p => p,
+            };
             let password = read_password_for_direct()?;
             if let Err(e) = direct::view(
                 &ctx.dir,
