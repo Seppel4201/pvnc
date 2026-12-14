@@ -29,11 +29,28 @@ impl Damage {
     }
 }
 
+/// The remote mouse pointer's picture: RGBA, row by row, with the hotspot (the pixel
+/// that points). An empty picture hides the pointer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorImage {
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: u16,
+    pub hot_y: u16,
+    pub rgba: Vec<u8>,
+}
+
+type Waker = Box<dyn Fn() + Send + Sync>;
+
 /// The remote screen as BGRA pixels (blue, green, red, alpha), shared between the
 /// session that fills it and the window that shows it.
 pub struct Pixels {
     state: Mutex<State>,
     changed: Condvar,
+    /// A pointer picture the window has not taken yet.
+    cursor: Mutex<Option<CursorImage>>,
+    /// Wakes the window when a pointer picture arrives.
+    cursor_waker: Mutex<Option<Waker>>,
 }
 
 pub(crate) struct State {
@@ -54,7 +71,26 @@ impl Pixels {
                 dirty: None,
             }),
             changed: Condvar::new(),
+            cursor: Mutex::new(None),
+            cursor_waker: Mutex::new(None),
         }
+    }
+
+    /// The remote pointer has a new picture. The window draws it as its own mouse
+    /// pointer, so it moves without waiting for the network.
+    pub fn set_cursor(&self, c: CursorImage) {
+        *self.cursor.lock() = Some(c);
+        if let Some(wake) = &*self.cursor_waker.lock() {
+            wake();
+        }
+    }
+
+    pub(crate) fn take_cursor(&self) -> Option<CursorImage> {
+        self.cursor.lock().take()
+    }
+
+    pub(crate) fn on_cursor(&self, wake: Waker) {
+        *self.cursor_waker.lock() = Some(wake);
     }
 
     pub fn size(&self) -> (u32, u32) {

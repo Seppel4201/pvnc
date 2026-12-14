@@ -198,7 +198,16 @@ fn logs_in_and_draws_updates() {
         &seen.pixel_format[4..],
         &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
     );
-    assert_eq!(seen.encodings[0], ENC_ZRLE);
+    assert_eq!(seen.encodings[0], ENC_TIGHT, "Tight first");
+    assert!(seen.encodings.contains(&ENC_ZRLE));
+    assert!(
+        seen.encodings.contains(&ENC_CURSOR),
+        "pointer drawn locally"
+    );
+    assert!(
+        seen.encodings.contains(&(ENC_QUALITY_0 + 8)),
+        "JPEG quality 8"
+    );
     // After each update an incremental request, then our pointer and key events.
     let req = [3u8, 1, 0, 0, 0, 0, 0, 100, 0, 70];
     assert_eq!(&seen.input[..10], &req);
@@ -206,6 +215,151 @@ fn logs_in_and_draws_updates() {
     assert_eq!(&seen.input[16..24], &[4, 1, 0, 0, 0, 0, 0, 0xfc]);
     assert_eq!(&seen.input[24..34], &req);
 }
+
+/// One Tight rectangle: control byte, then the body.
+fn tight(s: &mut TcpStream, x: u16, y: u16, w: u16, h: u16, control: u8, body: &[u8]) {
+    rect_header(s, x, y, w, h, ENC_TIGHT);
+    s.write_all(&[control]).unwrap();
+    s.write_all(body).unwrap();
+}
+
+/// zlib-packed Tight data with its compact length in front.
+fn packed(z: &mut Compress, raw: &[u8]) -> Vec<u8> {
+    let data = zrle(z, raw);
+    let mut out = tight::encode::compact_len(data.len());
+    out.extend_from_slice(&data);
+    out
+}
+
+fn jpeg(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)
+        .encode_image(&img)
+        .unwrap();
+    out
+}
+
+#[test]
+fn tight_rectangles_and_the_pointer() {
+    let (addr, server) = serve(vec![SEC_APPLE], |s| {
+        let mut z0 = Compress::new(Compression::default(), true);
+        let mut z1 = Compress::new(Compression::default(), true);
+        s.write_all(&[0, 0, 0, 7]).unwrap();
+        // Fill: whole screen blue (TPIXEL is red, green, blue).
+        tight(s, 0, 0, 100, 70, 0x80, &[0, 0, 200]);
+        // Copy filter, zlib stream 0: 4x3 pixels with a colour per position.
+        let rgb: Vec<u8> = (0..4 * 3)
+            .flat_map(|i| [i * 20, 100, 255 - i * 20])
+            .collect();
+        tight(s, 10, 10, 4, 3, 0x00, &packed(&mut z0, &rgb));
+        // Two-colour palette, explicit filter, stream 1: 10x8, one bit per pixel,
+        // left half black, right half white.
+        let mut body = vec![FILTER_PALETTE_FOR_TEST, 1, 0, 0, 0, 255, 255, 255];
+        let bits = [0b0000_0111, 0b1100_0000].repeat(8);
+        body.extend(packed(&mut z1, &bits));
+        tight(s, 20, 20, 10, 8, 0x40 | 0x10, &body);
+        // Gradient filter on stream 0 again: a smooth ramp, then a tiny one sent
+        // without zlib (fewer than 12 bytes).
+        let ramp: Vec<u8> = (0..8 * 4).flat_map(|i| [i as u8 * 4, 50, 60]).collect();
+        let mut body = vec![FILTER_GRADIENT_FOR_TEST];
+        body.extend(packed(&mut z0, &tight::encode::gradient(&ramp, 8)));
+        tight(s, 40, 40, 8, 4, 0x40, &body);
+        tight(s, 60, 0, 1, 1, 0x00, &[9, 8, 7]);
+        // JPEG: a grey 16x8 block.
+        let j = jpeg(16, 8, [128, 128, 128]);
+        let mut body = tight::encode::compact_len(j.len());
+        body.extend_from_slice(&j);
+        tight(s, 80, 60, 16, 8, 0x90, &body);
+        // The pointer: 3x2, hotspot (1, 0), middle column hidden.
+        rect_header(s, 1, 0, 3, 2, ENC_CURSOR);
+        for _ in 0..6 {
+            s.write_all(&[0, 0, 255, 0]).unwrap(); // red in B, G, R, X
+        }
+        s.write_all(&[0b1010_0000, 0b1010_0000]).unwrap();
+    });
+
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    let mut checked = false;
+    conn.run(|u| {
+        let fb = u.fb;
+        assert_eq!(fb.pixel(0, 0), [200, 0, 0, 255], "blue fill");
+        assert_eq!(fb.pixel(10, 10), [255, 100, 0, 255]);
+        assert_eq!(fb.pixel(13, 12), [35, 100, 220, 255], "last copied pixel");
+        assert_eq!(fb.pixel(24, 20), [0, 0, 0, 255], "palette black");
+        assert_eq!(fb.pixel(25, 21), [255, 255, 255, 255], "palette white");
+        assert_eq!(fb.pixel(47, 43), [60, 50, 124, 255], "gradient end");
+        assert_eq!(fb.pixel(60, 0), [7, 8, 9, 255], "uncompressed");
+        let grey = fb.pixel(90, 65);
+        assert!(grey[..3].iter().all(|&c| c.abs_diff(128) <= 3), "{grey:?}");
+        assert_eq!(
+            u.damage,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 70
+            }
+        );
+        let c = u.cursor.expect("pointer picture");
+        assert_eq!((c.width, c.height, c.hot_x, c.hot_y), (3, 2, 1, 0));
+        assert_eq!(&c.rgba[..8], &[255, 0, 0, 255, 255, 0, 0, 0]);
+        checked = true;
+        false
+    })
+    .unwrap();
+    assert!(checked);
+    server.join().unwrap();
+}
+
+#[test]
+fn jpeg_larger_than_its_rectangle_is_refused() {
+    let (addr, _server) = serve(vec![SEC_APPLE], |s| {
+        s.write_all(&[0, 0, 0, 1]).unwrap();
+        let j = jpeg(32, 32, [1, 2, 3]);
+        let mut body = tight::encode::compact_len(j.len());
+        body.extend_from_slice(&j);
+        tight(s, 0, 0, 8, 8, 0x90, &body);
+    });
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    let err = conn.run(|_| true).unwrap_err();
+    assert!(matches!(err, Error::Protocol(ProtocolError::Jpeg)), "{err}");
+}
+
+#[test]
+fn huge_pointer_is_refused() {
+    let (addr, _server) = serve(vec![SEC_APPLE], |s| {
+        s.write_all(&[0, 0, 0, 1]).unwrap();
+        rect_header(s, 0, 0, 4000, 4000, ENC_CURSOR);
+    });
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    let err = conn.run(|_| true).unwrap_err();
+    assert!(
+        matches!(err, Error::Protocol(ProtocolError::BadCursor)),
+        "{err}"
+    );
+}
+
+#[test]
+fn lossless_options_ask_for_no_jpeg() {
+    let o = Options {
+        tight: false,
+        jpeg_quality: Some(5),
+        local_cursor: false,
+    };
+    assert_eq!(
+        o.encodings(),
+        [ENC_ZRLE, ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE]
+    );
+    let o = Options {
+        jpeg_quality: None,
+        ..Options::default()
+    };
+    assert!(!o.encodings().iter().any(|e| (-32..=-23).contains(e)));
+}
+
+const FILTER_PALETTE_FOR_TEST: u8 = 1;
+const FILTER_GRADIENT_FOR_TEST: u8 = 2;
 
 #[test]
 fn wrong_password_is_rejected() {

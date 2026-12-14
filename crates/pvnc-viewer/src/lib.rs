@@ -8,7 +8,7 @@ mod gpu;
 mod keys;
 pub mod pixels;
 
-pub use pixels::{Damage, Pixels};
+pub use pixels::{CursorImage, Damage, Pixels};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -24,9 +24,9 @@ use pvnc_proto::input::MouseButton;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CustomCursor, Window, WindowId};
 
 /// How key presses reach the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -93,6 +93,7 @@ pub fn run(opts: ViewerOptions) -> Result<()> {
     let mut app = App {
         opts: Some(opts),
         state: None,
+        proxy: event_loop.create_proxy(),
     };
     event_loop.run_app(&mut app)?;
     Ok(())
@@ -101,6 +102,8 @@ pub fn run(opts: ViewerOptions) -> Result<()> {
 struct App {
     opts: Option<ViewerOptions>,
     state: Option<State>,
+    /// Wakes the event loop from other threads (a new remote pointer picture).
+    proxy: EventLoopProxy<()>,
 }
 
 /// The video thread. It owns the renderer (and with it a handle to the window), so it
@@ -141,6 +144,8 @@ struct State {
     swallowed: HashSet<KeyCode>,
     /// Picture source whose size can change during the session (VNC).
     pixels: Option<Arc<Pixels>>,
+    /// The remote pointer's picture, shown as this window's mouse pointer.
+    remote_cursor: Option<CursorImage>,
 }
 
 impl State {
@@ -180,6 +185,82 @@ impl State {
     fn send(&self, ev: InputEvent) {
         (self.events)(ViewerEvent::Input(ev));
     }
+
+    /// Show the remote pointer as this window's mouse pointer, at the size the remote
+    /// screen is shown at.
+    fn apply_cursor(&self, el: &ActiveEventLoop) {
+        let Some(c) = &self.remote_cursor else { return };
+        let PhysicalSize { width, height } = self.window.inner_size();
+        let (vw, vh) = (self.video.0.max(1) as f64, self.video.1.max(1) as f64);
+        #[allow(unused_mut)]
+        let mut scale = (width as f64 / vw).min(height as f64 / vh);
+        // macOS sizes pointer pictures in points, not pixels.
+        #[cfg(target_os = "macos")]
+        {
+            scale /= self.window.scale_factor();
+        }
+        let img = scale_cursor(c, scale);
+        match CustomCursor::from_rgba(img.rgba, img.width, img.height, img.hot_x, img.hot_y) {
+            Ok(source) => self.window.set_cursor(el.create_custom_cursor(source)),
+            Err(e) => tracing::debug!("pointer picture not usable: {e}"),
+        }
+    }
+}
+
+/// Resize a pointer picture by `scale`, averaging (premultiplied) over the source
+/// pixels each new pixel covers. Empty pictures become one transparent pixel.
+fn scale_cursor(c: &CursorImage, scale: f64) -> CursorImage {
+    let (w, h) = (c.width as usize, c.height as usize);
+    if w == 0 || h == 0 || c.rgba.len() < w * h * 4 {
+        return CursorImage {
+            width: 1,
+            height: 1,
+            hot_x: 0,
+            hot_y: 0,
+            rgba: vec![0; 4],
+        };
+    }
+    let size = |v: usize| ((v as f64 * scale).round() as usize).clamp(1, 256);
+    let (tw, th) = (size(w), size(h));
+    if (tw, th) == (w, h) {
+        return c.clone();
+    }
+    let (fx, fy) = (w as f64 / tw as f64, h as f64 / th as f64);
+    let span = |t: usize, f: f64, max: usize| {
+        let a = ((t as f64 * f).floor() as usize).min(max - 1);
+        let b = (((t + 1) as f64 * f).ceil() as usize).clamp(a + 1, max);
+        a..b
+    };
+    let mut rgba = Vec::with_capacity(tw * th * 4);
+    for ty in 0..th {
+        let ys = span(ty, fy, h);
+        for tx in 0..tw {
+            let mut sum = [0u32; 4];
+            let mut n = 0;
+            for y in ys.clone() {
+                for x in span(tx, fx, w) {
+                    let p = &c.rgba[(y * w + x) * 4..][..4];
+                    let a = p[3] as u32;
+                    for k in 0..3 {
+                        sum[k] += p[k] as u32 * a;
+                    }
+                    sum[3] += a;
+                    n += 1;
+                }
+            }
+            let alpha = sum[3] / n;
+            let colour = |k: usize| sum[k].checked_div(sum[3]).unwrap_or(0) as u8;
+            rgba.extend_from_slice(&[colour(0), colour(1), colour(2), alpha as u8]);
+        }
+    }
+    let hot = |v: u16, from: usize, to: usize| ((v as usize * to / from).min(to - 1)) as u16;
+    CursorImage {
+        width: tw as u16,
+        height: th as u16,
+        hot_x: hot(c.hot_x, w, tw),
+        hot_y: hot(c.hot_y, h, th),
+        rgba,
+    }
 }
 
 impl ApplicationHandler for App {
@@ -218,7 +299,13 @@ impl ApplicationHandler for App {
             Source::Video(frames) => {
                 start_presenter(&window, video, frames, events.clone(), redraw.clone())
             }
-            Source::Pixels(p) => start_pixel_presenter(&window, p, redraw.clone()),
+            Source::Pixels(p) => {
+                let proxy = self.proxy.clone();
+                p.on_cursor(Box::new(move || {
+                    let _ = proxy.send_event(());
+                }));
+                start_pixel_presenter(&window, p, redraw.clone())
+            }
         };
         let presenter = match started {
             Ok(p) => p,
@@ -241,7 +328,23 @@ impl ApplicationHandler for App {
             modifiers: ModifiersState::empty(),
             swallowed: HashSet::new(),
             pixels,
+            remote_cursor: None,
         });
+        // A pointer picture may have arrived before the window was ready.
+        self.user_event(el, ());
+    }
+
+    /// A new remote pointer picture.
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        let Some(st) = &mut self.state else { return };
+        let Some(c) = st.pixels.as_ref().and_then(|p| p.take_cursor()) else {
+            return;
+        };
+        if let Some(p) = &st.pixels {
+            st.video = p.size();
+        }
+        st.remote_cursor = Some(c);
+        st.apply_cursor(el);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -255,7 +358,14 @@ impl ApplicationHandler for App {
                 st.swallowed.clear();
                 st.send(InputEvent::ReleaseAll);
             }
-            WindowEvent::Resized(_) => st.redraw.store(true, Ordering::Release),
+            WindowEvent::Resized(_) => {
+                st.redraw.store(true, Ordering::Release);
+                // The pointer keeps the size of the remote screen as shown.
+                if let Some(p) = &st.pixels {
+                    st.video = p.size();
+                }
+                st.apply_cursor(el);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(p) = &st.pixels {
                     st.video = p.size();
@@ -561,6 +671,34 @@ fn is_keyframe(annexb: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_pictures_follow_the_shown_size() {
+        // 2x2: opaque red left column, transparent right column, hotspot (1, 1).
+        let c = CursorImage {
+            width: 2,
+            height: 2,
+            hot_x: 1,
+            hot_y: 1,
+            rgba: [[255, 0, 0, 255], [0, 0, 0, 0]].concat().repeat(2),
+        };
+        assert_eq!(scale_cursor(&c, 1.0), c);
+        let big = scale_cursor(&c, 2.0);
+        assert_eq!((big.width, big.height, big.hot_x, big.hot_y), (4, 4, 2, 2));
+        assert_eq!(&big.rgba[4..8], &[255, 0, 0, 255]);
+        assert_eq!(big.rgba[8 + 3], 0, "transparent stays transparent");
+        let small = scale_cursor(&c, 0.5);
+        assert_eq!((small.width, small.height, small.hot_x), (1, 1, 0));
+        assert_eq!(small.rgba, [255, 0, 0, 127], "colour kept, half covered");
+        let hidden = CursorImage {
+            width: 0,
+            height: 0,
+            hot_x: 0,
+            hot_y: 0,
+            rgba: vec![],
+        };
+        assert_eq!(scale_cursor(&hidden, 1.3).rgba, [0, 0, 0, 0]);
+    }
     use winit::keyboard::NamedKey;
 
     fn ch(c: &str) -> Key {

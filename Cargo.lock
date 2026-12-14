@@ -2465,6 +2465,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4667,11 +4669,14 @@ dependencies = [
  "aes 0.8.4",
  "des 0.8.1",
  "flate2",
+ "image",
  "md-5 0.10.6",
  "num-bigint",
  "rand 0.8.8",
  "thiserror 2.0.21",
  "tracing",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

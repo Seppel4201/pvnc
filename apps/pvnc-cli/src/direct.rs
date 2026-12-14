@@ -16,7 +16,9 @@ use parking_lot::Mutex;
 use pvnc_proto::InputEvent;
 use pvnc_proto::input::MouseButton;
 use pvnc_rfb::{Input, keysym};
-use pvnc_viewer::{Damage, KeyboardMode, Pixels, Source, Stats, ViewerEvent, ViewerOptions};
+use pvnc_viewer::{
+    CursorImage, Damage, KeyboardMode, Pixels, Source, Stats, ViewerEvent, ViewerOptions,
+};
 
 /// How long connecting and logging in may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -352,8 +354,8 @@ impl RdpMapper {
 }
 
 fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> Result<()> {
-    let conn =
-        pvnc_rfb::connect(addr, user, password, CONNECT_TIMEOUT).map_err(|e| explain(addr, e))?;
+    let conn = pvnc_rfb::connect_with(addr, user, password, CONNECT_TIMEOUT, vnc_options())
+        .map_err(|e| explain(addr, e))?;
     let (w, h) = (conn.width() as u32, conn.height() as u32);
     let title = format!("{} ({addr})", conn.name());
     tracing::info!("Connected to {title}, {w}x{h}");
@@ -372,6 +374,15 @@ fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> R
             .name("pvnc-vnc".into())
             .spawn(move || {
                 let r = conn.run(|u| {
+                    if let Some(c) = u.cursor {
+                        pixels.set_cursor(CursorImage {
+                            width: c.width,
+                            height: c.height,
+                            hot_x: c.hot_x,
+                            hot_y: c.hot_y,
+                            rgba: c.rgba,
+                        });
+                    }
                     let d = u.damage;
                     pixels.update(
                         u.fb.width() as u32,
@@ -415,6 +426,33 @@ fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> R
         Err(_) => anyhow::bail!("session thread crashed"),
     }
     result
+}
+
+/// How the VNC picture travels. Default: Tight with JPEG quality 8 and the pointer
+/// drawn locally. For comparisons: `PVNC_VNC_QUALITY=0..9` or `lossless`,
+/// `PVNC_VNC_ENCODING=zrle` (the earlier lossless way), `PVNC_VNC_CURSOR=remote`.
+fn vnc_options() -> pvnc_rfb::Options {
+    vnc_options_from(|k| std::env::var(k).ok())
+}
+
+fn vnc_options_from(var: impl Fn(&str) -> Option<String>) -> pvnc_rfb::Options {
+    let mut o = pvnc_rfb::Options::default();
+    if let Some(q) = var("PVNC_VNC_QUALITY") {
+        match q.trim() {
+            "lossless" => o.jpeg_quality = None,
+            n => match n.parse::<u8>() {
+                Ok(n) if n <= 9 => o.jpeg_quality = Some(n),
+                _ => tracing::warn!("PVNC_VNC_QUALITY={q}: expected 0..9 or lossless"),
+            },
+        }
+    }
+    if var("PVNC_VNC_ENCODING").is_some_and(|e| e.trim().eq_ignore_ascii_case("zrle")) {
+        o.tight = false;
+    }
+    if var("PVNC_VNC_CURSOR").is_some_and(|c| c.trim().eq_ignore_ascii_case("remote")) {
+        o.local_cursor = false;
+    }
+    o
 }
 
 /// Turn connection errors into something a person can act on.
@@ -636,6 +674,30 @@ mod tests {
             Arc::new(Pixels::new(1920, 1080)),
         );
         (m, log)
+    }
+
+    #[test]
+    fn vnc_options_from_the_environment() {
+        let none = vnc_options_from(|_| None);
+        assert_eq!(none, pvnc_rfb::Options::default());
+        let o = vnc_options_from(|k| match k {
+            "PVNC_VNC_QUALITY" => Some("lossless".into()),
+            "PVNC_VNC_ENCODING" => Some("ZRLE".into()),
+            "PVNC_VNC_CURSOR" => Some("remote".into()),
+            _ => None,
+        });
+        assert_eq!(
+            o,
+            pvnc_rfb::Options {
+                tight: false,
+                jpeg_quality: None,
+                local_cursor: false
+            }
+        );
+        let o = vnc_options_from(|k| (k == "PVNC_VNC_QUALITY").then(|| "5".into()));
+        assert_eq!(o.jpeg_quality, Some(5));
+        let o = vnc_options_from(|k| (k == "PVNC_VNC_QUALITY").then(|| "42".into()));
+        assert_eq!(o.jpeg_quality, Some(8), "nonsense keeps the default");
     }
 
     #[test]
