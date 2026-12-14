@@ -198,7 +198,7 @@ fn logs_in_and_draws_updates() {
         &seen.pixel_format[4..],
         &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
     );
-    assert_eq!(seen.encodings[0], ENC_ZRLE);
+    assert_eq!(seen.encodings[..2], [ENC_TIGHT, ENC_ZRLE]);
     // After each update an incremental request, then our pointer and key events.
     let req = [3u8, 1, 0, 0, 0, 0, 0, 100, 0, 70];
     assert_eq!(&seen.input[..10], &req);
@@ -265,6 +265,34 @@ fn mac_login_is_preferred_over_vnc_password() {
     assert_eq!(
         server.join().unwrap().credentials,
         Some((USER.into(), PASS.into()))
+    );
+}
+
+#[test]
+fn pointer_shape_is_handed_over() {
+    let (addr, _server) = serve(vec![SEC_APPLE], |s| {
+        s.write_all(&[0, 0, 0, 1]).unwrap();
+        // 2x2 pointer, hot spot (1, 0): red, green / blue, white; right column hidden.
+        rect_header(s, 1, 0, 2, 2, ENC_CURSOR);
+        s.write_all(&[0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0])
+            .unwrap();
+        s.write_all(&[0b1000_0000, 0b1000_0000]).unwrap();
+    });
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    let mut got = None;
+    conn.run(|u| {
+        got = u.cursor.clone();
+        assert!(u.damage.is_empty(), "a pointer shape changes no pixels");
+        false
+    })
+    .unwrap();
+    let c = got.expect("pointer shape");
+    assert_eq!((c.width, c.height, c.hot_x, c.hot_y), (2, 2, 1, 0));
+    assert_eq!(
+        c.rgba,
+        [
+            255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 0
+        ]
     );
 }
 

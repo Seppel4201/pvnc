@@ -372,6 +372,15 @@ fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> R
             .name("pvnc-vnc".into())
             .spawn(move || {
                 let r = conn.run(|u| {
+                    if let Some(c) = u.cursor {
+                        pixels.set_cursor(pvnc_viewer::CursorImage {
+                            rgba: c.rgba,
+                            width: c.width,
+                            height: c.height,
+                            hot_x: c.hot_x,
+                            hot_y: c.hot_y,
+                        });
+                    }
                     let d = u.damage;
                     pixels.update(
                         u.fb.width() as u32,

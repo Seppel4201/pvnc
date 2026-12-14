@@ -4672,6 +4672,7 @@ dependencies = [
  "rand 0.8.8",
  "thiserror 2.0.21",
  "tracing",
+ "zune-jpeg",
 ]
 
 [[package]]
