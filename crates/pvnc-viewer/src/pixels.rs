@@ -1,7 +1,7 @@
 //! Picture source for sessions that deliver finished pixels instead of video, such as
 //! a VNC connection to the screen sharing built into the target.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
@@ -59,6 +59,8 @@ pub(crate) struct State {
     pub data: Vec<u8>,
     /// Area not yet shown, `None` when the window is up to date.
     pub dirty: Option<Damage>,
+    /// When the oldest change not yet shown arrived.
+    pub dirty_since: Option<Instant>,
 }
 
 impl Pixels {
@@ -69,6 +71,7 @@ impl Pixels {
                 height,
                 data: vec![0; (width * height * 4) as usize],
                 dirty: None,
+                dirty_since: None,
             }),
             changed: Condvar::new(),
             cursor: Mutex::new(None),
@@ -131,8 +134,18 @@ impl Pixels {
             Some(d) => d.union(damage),
             None => damage,
         });
+        s.dirty_since.get_or_insert_with(Instant::now);
         drop(s);
         self.changed.notify_one();
+    }
+
+    /// Wait up to `timeout` for a change; when one is there, return when it arrived.
+    pub(crate) fn wait(&self, timeout: Duration) -> Option<Instant> {
+        let mut s = self.state.lock();
+        if s.dirty.is_none() {
+            self.changed.wait_for(&mut s, timeout);
+        }
+        s.dirty_since
     }
 
     /// Wait up to `timeout` for a change, then hand the picture and the changed area to
@@ -145,6 +158,7 @@ impl Pixels {
         let Some(d) = s.dirty.take() else {
             return false;
         };
+        s.dirty_since = None;
         f(&s, d);
         true
     }

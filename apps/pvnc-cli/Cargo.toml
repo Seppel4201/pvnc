@@ -19,6 +19,10 @@ pvnc-update.workspace = true
 pvnc-rfb.workspace = true
 pvnc-rdp.workspace = true
 rpassword = "7"
+# `pvnc sim`: the simulated target encodes its picture like a VNC server.
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+rand.workspace = true
 pvnc-discovery.workspace = true
 pvnc-media.workspace = true
 pvnc-viewer.workspace = true

@@ -353,7 +353,12 @@ impl RdpMapper {
     }
 }
 
-fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> Result<()> {
+pub(crate) fn view_vnc(
+    addr: &str,
+    user: &str,
+    password: &str,
+    keyboard: KeyboardMode,
+) -> Result<()> {
     let conn = pvnc_rfb::connect_with(addr, user, password, CONNECT_TIMEOUT, vnc_options())
         .map_err(|e| explain(addr, e))?;
     let (w, h) = (conn.width() as u32, conn.height() as u32);
@@ -431,7 +436,7 @@ fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> R
 /// How the VNC picture travels. Default: Tight with JPEG quality 8 and the pointer
 /// drawn locally. For comparisons: `PVNC_VNC_QUALITY=0..9` or `lossless`,
 /// `PVNC_VNC_ENCODING=zrle` (the earlier lossless way), `PVNC_VNC_CURSOR=remote`.
-fn vnc_options() -> pvnc_rfb::Options {
+pub(crate) fn vnc_options() -> pvnc_rfb::Options {
     vnc_options_from(|k| std::env::var(k).ok())
 }
 

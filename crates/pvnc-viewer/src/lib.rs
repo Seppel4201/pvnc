@@ -6,8 +6,10 @@
 
 mod gpu;
 mod keys;
+pub mod pacing;
 pub mod pixels;
 
+pub use pacing::Pacer;
 pub use pixels::{CursorImage, Damage, Pixels};
 
 use std::collections::HashSet;
@@ -644,12 +646,26 @@ fn start_pixel_presenter(
     let thread = std::thread::Builder::new()
         .name("pvnc-present".into())
         .spawn(move || {
+            // Even timing for uneven sources; PVNC_PACING=off or smooth to compare.
+            let mut pacer = Pacer::from_setting(std::env::var("PVNC_PACING").ok().as_deref());
             while !stopped.load(Ordering::Acquire) {
+                if let (Some(p), Some(arrived)) =
+                    (&mut pacer, pixels.wait(Duration::from_millis(30)))
+                {
+                    // Newer changes arriving meanwhile are merged in.
+                    let due = p.arrived(arrived);
+                    while Instant::now() < due && !stopped.load(Ordering::Acquire) {
+                        std::thread::sleep(due - Instant::now());
+                    }
+                }
                 let changed = pixels.take(Duration::from_millis(30), |s, d| {
                     renderer.upload_bgra(s.width, s.height, &s.data, [d.x, d.y, d.w, d.h]);
                 });
                 if changed || redraw.swap(false, Ordering::AcqRel) {
                     renderer.render();
+                    if changed && let Some(p) = &mut pacer {
+                        p.shown(Instant::now());
+                    }
                 }
             }
         })?;
