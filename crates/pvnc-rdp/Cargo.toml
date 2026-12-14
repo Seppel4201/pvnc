@@ -16,5 +16,6 @@ ironrdp-session = "0.14"
 ironrdp-graphics = "0.11"
 ironrdp-pdu = "0.11"
 ironrdp-input = "0.9"
+ironrdp-core = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }

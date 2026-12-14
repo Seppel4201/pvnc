@@ -371,8 +371,9 @@ impl Connection {
             bytes,
             ..
         } = self;
-        let (w, h) = (result.desktop_size.width, result.desktop_size.height);
+        let (mut w, mut h) = (result.desktop_size.width, result.desktop_size.height);
         let mut image = DecodedImage::new(PixelFormat::BgrA32, w, h);
+        let activation = result.activation_factory;
         let mut stage = ActiveStageBuilder {
             static_channels: result.static_channels,
             user_channel_id: result.user_channel_id,
@@ -447,11 +448,13 @@ impl Connection {
                         return Ok(());
                     }
                     ActiveStageOutput::DeactivateAll => {
-                        return Err(Error::Protocol(
-                            "the remote computer restarted the display, which is not \
-                             supported yet; please connect again"
-                                .into(),
-                        ));
+                        // E.g. after the login screen or a resolution change: the server
+                        // sets the session up again, possibly with a new size.
+                        let size = reactivate(&mut framed, &mut stage, &activation)?;
+                        (w, h) = size;
+                        image = DecodedImage::new(PixelFormat::BgrA32, w, h);
+                        damage = None;
+                        tracing::info!("RDP display reactivated, {w}x{h}");
                     }
                     _ => {}
                 }
@@ -467,6 +470,70 @@ impl Connection {
                     return Ok(());
                 }
             }
+        }
+    }
+}
+
+/// Deactivation-Reactivation Sequence: run the capability exchange and finalization again.
+fn reactivate(
+    framed: &mut Framed<tls::TlsStream>,
+    stage: &mut ironrdp_session::ActiveStage,
+    factory: &ironrdp_connector::connection_activation::ConnectionActivationFactory,
+) -> Result<(u16, u16), Error> {
+    use ironrdp_connector::Sequence as _;
+    use ironrdp_connector::connection_activation::ConnectionActivationState;
+
+    let mut seq = factory.create();
+    let mut buf = ironrdp_core::WriteBuf::new();
+    // The exchange is short; wait for it instead of polling for input.
+    framed
+        .get_inner_mut()
+        .0
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(15)))?;
+    loop {
+        buf.clear();
+        let written = match seq.next_pdu_hint() {
+            Some(hint) => {
+                let pdu = framed.read_by_hint(hint)?;
+                seq.step(&pdu, framed.last_read_at(), &mut buf)
+            }
+            None => seq.step_no_input(&mut buf),
+        }
+        .map_err(|e| Error::Protocol(format!("reactivation: {e}")))?;
+        if let Some(n) = written.size() {
+            write(framed, &buf[..n])?;
+        }
+        match seq.connection_activation_state() {
+            ConnectionActivationState::Finalized {
+                desktop_size,
+                share_id,
+                static_channel_chunk_size,
+                enable_server_pointer,
+                pointer_software_rendering,
+                ..
+            } => {
+                if !stage.reactivate(
+                    factory.io_channel_id(),
+                    factory.user_channel_id(),
+                    share_id,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    static_channel_chunk_size,
+                ) {
+                    return Err(Error::Protocol(
+                        "reactivation: bad channel chunk size".into(),
+                    ));
+                }
+                framed.get_inner_mut().0.sock.set_read_timeout(Some(POLL))?;
+                return Ok((desktop_size.width, desktop_size.height));
+            }
+            ConnectionActivationState::Redirected { .. } => {
+                return Err(Error::Refused(
+                    "the server redirected to another computer, which is not supported".into(),
+                ));
+            }
+            _ => {}
         }
     }
 }

@@ -211,6 +211,8 @@ struct App {
     direct_user: String,
     direct_password: String,
     direct_focus: bool,
+    /// Accept a changed Remote Desktop certificate on the next connect.
+    direct_new_cert: bool,
 }
 
 impl App {
@@ -221,6 +223,7 @@ impl App {
             direct_user: settings.direct_user.clone(),
             direct_password: String::new(),
             direct_focus: true,
+            direct_new_cert: false,
             rt,
             repaint: egui::Context::default(),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("pvnc")),
@@ -713,6 +716,16 @@ impl App {
         {
             self.connect_direct(ui_ctx);
         }
+        if self
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("--new-certificate"))
+        {
+            ui.checkbox(
+                &mut self.direct_new_cert,
+                "That computer was reinstalled: trust its new certificate",
+            );
+        }
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(
@@ -737,6 +750,9 @@ impl App {
             "--user".into(),
             user.clone(),
         ]);
+        if std::mem::take(&mut self.direct_new_cert) {
+            args.push("--new-certificate".into());
+        }
         // The password goes through standard input, never the command line.
         let input = format!("{password}\n");
         // SAFETY: zero bytes are valid UTF-8.
