@@ -135,10 +135,10 @@ pub fn detect(addr: &str) -> Result<Protocol> {
             ] {
                 if timed_out(silent) && !timed_out(other) {
                     anyhow::bail!(
-                        "{host} is reachable, but port {port} for {what} does not answer. \
-                         A firewall or antivirus program probably blocks it, most often \
-                         on this computer: allow pvnc there. If screen sharing is off on \
-                         {host}, turn it on."
+                        "{host} is reachable, but port {port} for {what} does not answer: \
+                         a firewall drops it, on {host}, in the network or on this \
+                         computer. If {host} only allows screen sharing through a VPN \
+                         (e.g. WireGuard), turn the VPN on and use its VPN address."
                     );
                 }
             }
