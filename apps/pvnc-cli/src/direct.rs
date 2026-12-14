@@ -126,6 +126,22 @@ pub fn detect(addr: &str) -> Result<Protocol> {
                      Desktop)."
                 );
             }
+            let timed_out = |k: std::io::ErrorKind| matches!(k, TimedOut | WouldBlock);
+            // One port answers, the other stays silent: the computer is there, but
+            // something drops the silent port on the way.
+            for (silent, other, port, what) in [
+                (v.kind(), r.kind(), 5900, "VNC (Mac Screen Sharing)"),
+                (r.kind(), v.kind(), 3389, "Remote Desktop"),
+            ] {
+                if timed_out(silent) && !timed_out(other) {
+                    anyhow::bail!(
+                        "{host} is reachable, but port {port} for {what} does not answer. \
+                         A firewall or antivirus program probably blocks it, most often \
+                         on this computer: allow pvnc there. If screen sharing is off on \
+                         {host}, turn it on."
+                    );
+                }
+            }
             anyhow::bail!(
                 "{host} has no screen sharing turned on, or something blocks it (VNC port \
                  5900: {v}; RDP port 3389: {r}). Mac: System Settings > General > Sharing > \
