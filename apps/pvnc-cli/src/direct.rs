@@ -24,6 +24,8 @@ use pvnc_viewer::{
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait for a port to answer when finding out what the target speaks.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long Remote Desktop may still answer once VNC has.
+const RDP_GRACE: Duration = Duration::from_millis(300);
 /// Desktop size asked of RDP servers; the window scales it.
 const RDP_SIZE: (u16, u16) = (1920, 1080);
 
@@ -80,6 +82,34 @@ fn host_only(addr: &str) -> &str {
     }
 }
 
+type Probe = std::io::Result<()>;
+
+/// Collect the answers of the two port probes (port, result). Once VNC (5900) has
+/// answered, Remote Desktop gets only `grace` more: Windows takes about two seconds to
+/// give up on a closed port (a Mac has 3389 closed), and that wait came with every
+/// connection. A probe without an answer counts as timed out.
+fn probe_results(
+    rx: &std::sync::mpsc::Receiver<(u16, Probe)>,
+    grace: Duration,
+    timeout: Duration,
+) -> (Probe, Probe) {
+    let (mut rdp, mut vnc) = (None, None);
+    while rdp.is_none() || vnc.is_none() {
+        let wait = if matches!(vnc, Some(Ok(()))) {
+            grace
+        } else {
+            timeout
+        };
+        match rx.recv_timeout(wait) {
+            Ok((5900, r)) => vnc = Some(r),
+            Ok((_, r)) => rdp = Some(r),
+            Err(_) => break,
+        }
+    }
+    let lost = || Err(std::io::ErrorKind::TimedOut.into());
+    (rdp.unwrap_or_else(lost), vnc.unwrap_or_else(lost))
+}
+
 /// Find out whether the target runs RDP or VNC. RDP wins when both answer: it encrypts
 /// the whole session.
 pub fn detect(addr: &str) -> Result<Protocol> {
@@ -91,23 +121,22 @@ pub fn detect(addr: &str) -> Result<Protocol> {
         });
     }
     let host = host_only(addr).to_owned();
-    let probe = |port: u16| {
-        let host = host.clone();
-        std::thread::spawn(move || -> std::io::Result<()> {
-            let sock = (host.as_str(), port)
-                .to_socket_addrs()?
-                .next()
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
-            TcpStream::connect_timeout(&sock, PROBE_TIMEOUT).map(drop)
-        })
-    };
-    let (rdp, vnc) = (probe(pvnc_rdp::DEFAULT_PORT), probe(5900));
-    let rdp = rdp
-        .join()
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
-    let vnc = vnc
-        .join()
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    for port in [pvnc_rdp::DEFAULT_PORT, 5900] {
+        let (host, tx) = (host.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let r = (host.as_str(), port)
+                .to_socket_addrs()
+                .and_then(|mut a| {
+                    a.next()
+                        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+                })
+                .and_then(|sock| TcpStream::connect_timeout(&sock, PROBE_TIMEOUT).map(drop));
+            let _ = tx.send((port, r));
+        });
+    }
+    drop(tx);
+    let (rdp, vnc) = probe_results(&rx, RDP_GRACE, PROBE_TIMEOUT + Duration::from_secs(1));
     tracing::debug!("probe {host}: rdp {rdp:?}, vnc {vnc:?}");
     match (rdp, vnc) {
         (Ok(()), _) => Ok(Protocol::Rdp),
@@ -661,6 +690,42 @@ impl Mapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_remote_desktop_port_does_not_slow_down_vnc() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((5900, Ok(()))).unwrap();
+        // Remote Desktop never answers (Windows still retrying a closed port).
+        let start = Instant::now();
+        let (rdp, vnc) = probe_results(&rx, Duration::from_millis(50), Duration::from_secs(5));
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(vnc.is_ok());
+        assert_eq!(rdp.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        drop(tx);
+    }
+
+    #[test]
+    fn remote_desktop_still_wins_when_it_answers_in_time() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((5900, Ok(()))).unwrap();
+        tx.send((3389, Ok(()))).unwrap();
+        let (rdp, vnc) = probe_results(&rx, Duration::from_millis(50), Duration::from_secs(5));
+        assert!(rdp.is_ok() && vnc.is_ok());
+        // A refused VNC port waits for Remote Desktop's answer in full.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((5900, Err(std::io::ErrorKind::ConnectionRefused.into())))
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            tx.send((3389, Ok(()))).unwrap();
+        });
+        let (rdp, vnc) = probe_results(&rx, Duration::from_millis(50), Duration::from_secs(5));
+        assert!(rdp.is_ok() && vnc.is_err());
+    }
 
     #[derive(Debug, PartialEq)]
     enum Sent {
