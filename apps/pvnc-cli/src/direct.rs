@@ -394,17 +394,19 @@ pub(crate) fn view_vnc(
                         });
                     }
                     let d = u.damage;
-                    pixels.update(
-                        u.fb.width() as u32,
-                        u.fb.height() as u32,
-                        u.fb.data(),
-                        Damage {
-                            x: d.x as u32,
-                            y: d.y as u32,
-                            w: d.w as u32,
-                            h: d.h as u32,
-                        },
-                    );
+                    let damage = Damage {
+                        x: d.x as u32,
+                        y: d.y as u32,
+                        w: d.w as u32,
+                        h: d.h as u32,
+                    };
+                    let (w, h) = (u.fb.width() as u32, u.fb.height() as u32);
+                    if u.hold {
+                        // A piece of a dragged window: show it with the rest.
+                        pixels.hold(w, h, u.fb.data(), damage, pvnc_rfb::drag::HOLD_MAX);
+                    } else {
+                        pixels.update(w, h, u.fb.data(), damage);
+                    }
                     updates.fetch_add(1, Ordering::Relaxed);
                     true
                 });

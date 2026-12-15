@@ -465,3 +465,46 @@ fn versions() {
     assert_eq!(parse_version(b"RFB 003.008\n"), Some(8));
     assert_eq!(parse_version(b"HTTP/1.1 400"), None);
 }
+
+#[test]
+fn releasing_a_drag_asks_for_the_changed_area_again() {
+    let (addr, server) = serve(vec![SEC_APPLE], |s| {
+        let mut z = Compress::new(Compression::default(), true);
+        for (x, y, w, h) in [(0, 0, 100, 70), (10, 20, 30, 5)] {
+            s.write_all(&[0, 0, 0, 1]).unwrap();
+            rect_header(s, x, y, w, h, ENC_ZRLE);
+            let data = zrle(
+                &mut z,
+                &zrle::encode::solid_tiles(w as usize, h as usize, [0, 0, 9]),
+            );
+            s.write_all(&(data.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(&data).unwrap();
+        }
+    });
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    let input = conn.input();
+    let mut n = 0;
+    conn.run(|u| {
+        n += 1;
+        assert!(!u.hold, "small screens never look like a dragged window");
+        if n == 1 {
+            input.pointer(1, 5, 5).unwrap();
+        } else {
+            input.pointer(0, 6, 6).unwrap();
+        }
+        n < 2
+    })
+    .unwrap();
+    let seen = server.join().unwrap();
+    let incremental = [3u8, 1, 0, 0, 0, 0, 0, 100, 0, 70];
+    assert_eq!(&seen.input[..10], &incremental);
+    assert_eq!(&seen.input[10..16], &[5, 1, 0, 5, 0, 5]);
+    assert_eq!(&seen.input[16..26], &incremental);
+    assert_eq!(&seen.input[26..32], &[5, 0, 0, 6, 0, 6]);
+    assert_eq!(
+        &seen.input[32..42],
+        &[3, 0, 0, 0, 0, 0, 0, 100, 0, 70],
+        "after the drag: everything that changed lately, completely"
+    );
+    assert_eq!(seen.input.len(), 42);
+}

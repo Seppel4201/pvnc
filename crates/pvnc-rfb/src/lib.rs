@@ -8,6 +8,7 @@
 //! without waiting for the network.
 
 pub mod auth;
+pub mod drag;
 pub mod keysym;
 mod tight;
 mod zrle;
@@ -262,6 +263,7 @@ impl Framebuffer {
 pub struct Input {
     stream: Arc<Mutex<TcpStream>>,
     closed: Arc<AtomicBool>,
+    drag: Arc<Mutex<drag::Tracker>>,
 }
 
 impl Input {
@@ -277,14 +279,30 @@ impl Input {
         let mut m = [5, buttons, 0, 0, 0, 0];
         m[2..4].copy_from_slice(&x.to_be_bytes());
         m[4..6].copy_from_slice(&y.to_be_bytes());
+        self.send(&m)?;
+        // Wheel "buttons" (bits 3 and up) are clicks, not a drag.
+        let refresh = self
+            .drag
+            .lock()
+            .unwrap()
+            .buttons(std::time::Instant::now(), buttons & 0b111 != 0);
+        match refresh {
+            Some(r) => self.request(false, r),
+            None => Ok(()),
+        }
+    }
+
+    fn request(&self, incremental: bool, r: Rect) -> io::Result<()> {
+        let mut m = [3, incremental as u8, 0, 0, 0, 0, 0, 0, 0, 0];
+        m[2..4].copy_from_slice(&r.x.to_be_bytes());
+        m[4..6].copy_from_slice(&r.y.to_be_bytes());
+        m[6..8].copy_from_slice(&r.w.to_be_bytes());
+        m[8..10].copy_from_slice(&r.h.to_be_bytes());
         self.send(&m)
     }
 
-    fn request(&self, incremental: bool, w: u16, h: u16) -> io::Result<()> {
-        let mut m = [3, incremental as u8, 0, 0, 0, 0, 0, 0, 0, 0];
-        m[6..8].copy_from_slice(&w.to_be_bytes());
-        m[8..10].copy_from_slice(&h.to_be_bytes());
-        self.send(&m)
+    fn request_all(&self, incremental: bool, w: u16, h: u16) -> io::Result<()> {
+        self.request(incremental, Rect { x: 0, y: 0, w, h })
     }
 
     fn send(&self, m: &[u8]) -> io::Result<()> {
@@ -308,6 +326,9 @@ pub struct Update<'a> {
     pub cursor: Option<Cursor>,
     /// Every rectangle of this update with its encoding, in the order received.
     pub rects: &'a [(Rect, i32)],
+    /// Probably only a piece of a moved window (see [`drag`]): best shown together with
+    /// the next update, at the latest [`drag::HOLD_MAX`] after it arrived.
+    pub hold: bool,
 }
 
 /// Counts the bytes read, for the bandwidth display.
@@ -489,8 +510,9 @@ fn handshake(
     let input = Input {
         stream: Arc::new(Mutex::new(writer)),
         closed: Arc::new(AtomicBool::new(false)),
+        drag: Arc::new(Mutex::new(drag::Tracker::new(drag::DragFix::from_env()))),
     };
-    input.request(false, width, height)?;
+    input.request_all(false, width, height)?;
     Ok(Connection {
         reader: Counting {
             inner: r,
@@ -554,7 +576,20 @@ impl Connection {
             match read_u8(&mut self.reader)? {
                 0 => {
                     let (damage, resized, cursor) = self.framebuffer_update()?;
+                    let decision = self
+                        .input
+                        .drag
+                        .lock()
+                        .unwrap()
+                        .update(std::time::Instant::now(), damage);
+                    if decision != drag::Decision::default() {
+                        tracing::debug!(?decision, ?damage, "drag fix");
+                    }
+                    if let Some(r) = decision.refresh {
+                        self.input.request(false, r)?;
+                    }
                     let go_on = on_update(Update {
+                        hold: decision.hold && !resized,
                         fb: &self.fb,
                         damage,
                         resized,
@@ -591,7 +626,7 @@ impl Connection {
         // Ask for the next update right away, so the server can prepare it while this
         // one is decoded and shown.
         self.input
-            .request(true, self.fb.width(), self.fb.height())?;
+            .request_all(true, self.fb.width(), self.fb.height())?;
         let mut damage = Rect::default();
         let mut resized = false;
         let mut cursor = None;
@@ -622,7 +657,7 @@ impl Connection {
                     w: r.w,
                     h: r.h,
                 };
-                self.input.request(false, r.w, r.h)?;
+                self.input.request_all(false, r.w, r.h)?;
                 continue;
             }
             if !self.fb.contains(r) {
