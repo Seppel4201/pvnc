@@ -88,7 +88,7 @@ enum Cmd {
     /// Nothing has to be installed on the target. Log in with the target's account; the
     /// password is asked for (or read from standard input when that is not a terminal).
     Direct {
-        /// IP address or name of the target, optionally with :port (default 5900)
+        /// IP address or name of the target, optionally with :port
         target: String,
         /// User name on the target
         #[arg(long, short)]
@@ -96,6 +96,12 @@ enum Cmd {
         /// Keyboard: text = this computer's layout (default), scancode = the target's layout
         #[arg(long, value_enum)]
         keyboard: Option<settings::Keyboard>,
+        /// What the target speaks; auto tries RDP (port 3389), then VNC (port 5900)
+        #[arg(long, value_enum, default_value = "auto")]
+        protocol: direct::Protocol,
+        /// Accept a changed Remote Desktop certificate (after the target was reinstalled)
+        #[arg(long)]
+        new_certificate: bool,
     },
     /// Test a connection without a window: measures fps, data rate, RTT and losses
     Connect {
@@ -190,7 +196,12 @@ fn main() -> Result<()> {
             target,
             user,
             keyboard,
+            protocol,
+            new_certificate,
         }) => {
+            if new_certificate && direct::forget_certificate(&ctx.dir, &target)? {
+                eprintln!("Forgot the old certificate of {target}.");
+            }
             let mut s = settings::Settings::load(&ctx.dir);
             if let Some(k) = keyboard {
                 s.keyboard = k;
@@ -200,8 +211,27 @@ fn main() -> Result<()> {
                 Some(u) => u,
                 None => ask_line("User name: ")?,
             };
+            // Find out what the target speaks before asking for the password, so a
+            // connection problem shows up right away.
+            let protocol = match protocol {
+                direct::Protocol::Auto => match direct::detect(&target) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{e:#}");
+                        std::process::exit(1);
+                    }
+                },
+                p => p,
+            };
             let password = read_password_for_direct()?;
-            if let Err(e) = direct::view(&target, &user, &password, s.keyboard.mode()) {
+            if let Err(e) = direct::view(
+                &ctx.dir,
+                &target,
+                &user,
+                &password,
+                s.keyboard.mode(),
+                protocol,
+            ) {
                 // One line: the start window shows the last line of our output.
                 eprintln!("{e:#}");
                 std::process::exit(1);

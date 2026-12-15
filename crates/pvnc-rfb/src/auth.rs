@@ -35,6 +35,22 @@ pub enum CredentialError {
     Nul,
 }
 
+/// Answer to the classic VNC password challenge: DES with the password (first 8 bytes,
+/// each byte's bits reversed, as VNC has always done) over the two 8-byte halves.
+pub fn vnc_response(challenge: &[u8; 16], password: &str) -> [u8; 16] {
+    use des::Des;
+    let mut key = [0u8; 8];
+    for (k, b) in key.iter_mut().zip(password.as_bytes()) {
+        *k = b.reverse_bits();
+    }
+    let cipher = Des::new(GenericArray::from_slice(&key));
+    let mut out = *challenge;
+    for block in out.as_chunks_mut::<8>().0 {
+        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+    }
+    out
+}
+
 /// Build the client's answer: 128 bytes of encrypted credentials, then our public key.
 pub fn respond(
     params: &DhParams,
@@ -159,6 +175,23 @@ pub(crate) mod server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vnc_response_is_des_with_reversed_key_bits() {
+        use aes::cipher::BlockDecrypt;
+        let challenge: [u8; 16] = core::array::from_fn(|i| i as u8 * 17);
+        let answer = vnc_response(&challenge, "secret12-ignored");
+        assert_ne!(answer, challenge);
+        // Only the first 8 characters count.
+        assert_eq!(answer, vnc_response(&challenge, "secret12"));
+        let key: Vec<u8> = b"secret12".iter().map(|b| b.reverse_bits()).collect();
+        let des = des::Des::new(GenericArray::from_slice(&key));
+        let mut back = answer;
+        for block in back.as_chunks_mut::<8>().0 {
+            des.decrypt_block(GenericArray::from_mut_slice(block));
+        }
+        assert_eq!(back, challenge);
+    }
 
     #[test]
     fn server_recovers_the_credentials() {

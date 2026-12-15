@@ -28,6 +28,8 @@ fn serve(
     let addr = listener.local_addr().unwrap().to_string();
     let h = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
+        // A test that goes wrong must fail, not hang.
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut seen = Seen::default();
         s.write_all(b"RFB 003.889\n").unwrap();
         let mut v = [0u8; 12];
@@ -36,6 +38,22 @@ fn serve(
         s.write_all(&[security.len() as u8]).unwrap();
         s.write_all(&security).unwrap();
         let chosen = read_u8(&mut s).unwrap();
+        if chosen == SEC_VNC {
+            let challenge: [u8; 16] = core::array::from_fn(|i| i as u8 * 3 + 1);
+            s.write_all(&challenge).unwrap();
+            let mut answer = [0u8; 16];
+            s.read_exact(&mut answer).unwrap();
+            let ok = answer == auth::vnc_response(&challenge, "vncpass");
+            seen.credentials = Some((
+                String::new(),
+                if ok { "vncpass".into() } else { "?".into() },
+            ));
+            if !ok {
+                s.write_all(&1u32.to_be_bytes()).unwrap();
+                s.write_all(&0u32.to_be_bytes()).unwrap();
+                return seen;
+            }
+        }
         if chosen == SEC_APPLE {
             let server = auth::server::Server::new(&mut rand::thread_rng());
             let p = &server.params;
@@ -180,7 +198,7 @@ fn logs_in_and_draws_updates() {
         &seen.pixel_format[4..],
         &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
     );
-    assert_eq!(seen.encodings[0], ENC_ZRLE);
+    assert_eq!(seen.encodings[..2], [ENC_TIGHT, ENC_ZRLE]);
     // After each update an incremental request, then our pointer and key events.
     let req = [3u8, 1, 0, 0, 0, 0, 0, 100, 0, 70];
     assert_eq!(&seen.input[..10], &req);
@@ -209,6 +227,7 @@ fn without_apple_login_nothing_is_sent() {
     let addr = listener.local_addr().unwrap().to_string();
     let h = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         s.write_all(b"RFB 003.889\n").unwrap();
         let mut v = [0u8; 12];
         s.read_exact(&mut v).unwrap();
@@ -223,6 +242,58 @@ fn without_apple_login_nothing_is_sent() {
         "{err}"
     );
     assert!(h.join().unwrap().is_empty(), "no choice, no password sent");
+}
+
+#[test]
+fn vnc_password_only_without_user_name() {
+    // KDE / x11vnc: only the classic VNC password. Empty user name = opt in.
+    let (addr, server) = serve(vec![SEC_VNC], |_| {});
+    let conn = connect(&addr, "", "vncpass", T).unwrap();
+    assert_eq!(conn.width(), 100);
+    drop(conn);
+    assert_eq!(
+        server.join().unwrap().credentials,
+        Some((String::new(), "vncpass".into()))
+    );
+}
+
+#[test]
+fn mac_login_is_preferred_over_vnc_password() {
+    let (addr, server) = serve(vec![SEC_VNC, SEC_APPLE], |_| {});
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    drop(conn);
+    assert_eq!(
+        server.join().unwrap().credentials,
+        Some((USER.into(), PASS.into()))
+    );
+}
+
+#[test]
+fn pointer_shape_is_handed_over() {
+    let (addr, _server) = serve(vec![SEC_APPLE], |s| {
+        s.write_all(&[0, 0, 0, 1]).unwrap();
+        // 2x2 pointer, hot spot (1, 0): red, green / blue, white; right column hidden.
+        rect_header(s, 1, 0, 2, 2, ENC_CURSOR);
+        s.write_all(&[0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0])
+            .unwrap();
+        s.write_all(&[0b1000_0000, 0b1000_0000]).unwrap();
+    });
+    let conn = connect(&addr, USER, PASS, T).unwrap();
+    let mut got = None;
+    conn.run(|u| {
+        got = u.cursor.clone();
+        assert!(u.damage.is_empty(), "a pointer shape changes no pixels");
+        false
+    })
+    .unwrap();
+    let c = got.expect("pointer shape");
+    assert_eq!((c.width, c.height, c.hot_x, c.hot_y), (2, 2, 1, 0));
+    assert_eq!(
+        c.rgba,
+        [
+            255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 0
+        ]
+    );
 }
 
 #[test]

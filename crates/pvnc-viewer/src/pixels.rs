@@ -29,11 +29,29 @@ impl Damage {
     }
 }
 
+/// The remote mouse pointer, drawn by this computer's own window system so it moves
+/// without any delay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorImage {
+    /// Red, green, blue, alpha; `width * height * 4` bytes. Empty = hide the pointer.
+    pub rgba: Vec<u8>,
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: u16,
+    pub hot_y: u16,
+}
+
+type Waker = Box<dyn Fn() + Send + Sync>;
+
 /// The remote screen as BGRA pixels (blue, green, red, alpha), shared between the
 /// session that fills it and the window that shows it.
 pub struct Pixels {
     state: Mutex<State>,
     changed: Condvar,
+    /// Latest pointer shape and a counter that grows with every new one.
+    cursor: Mutex<(u64, Option<CursorImage>)>,
+    /// Wakes the window when the pointer changed.
+    waker: Mutex<Option<Waker>>,
 }
 
 pub(crate) struct State {
@@ -54,7 +72,35 @@ impl Pixels {
                 dirty: None,
             }),
             changed: Condvar::new(),
+            cursor: Mutex::new((0, None)),
+            waker: Mutex::new(None),
         }
+    }
+
+    /// A new pointer shape from the remote computer.
+    pub fn set_cursor(&self, c: CursorImage) {
+        {
+            let mut cur = self.cursor.lock();
+            cur.0 += 1;
+            cur.1 = Some(c);
+        }
+        if let Some(w) = &*self.waker.lock() {
+            w();
+        }
+    }
+
+    pub(crate) fn set_waker(&self, w: Waker) {
+        *self.waker.lock() = Some(w);
+    }
+
+    /// The pointer shape, if it is newer than generation `seen` (which is updated).
+    pub(crate) fn new_cursor(&self, seen: &mut u64) -> Option<CursorImage> {
+        let cur = self.cursor.lock();
+        if cur.0 == *seen {
+            return None;
+        }
+        *seen = cur.0;
+        cur.1.clone()
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -117,6 +163,29 @@ impl Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_pointer_wakes_the_window_once() {
+        let p = Pixels::new(4, 4);
+        let woken = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let w = woken.clone();
+        p.set_waker(Box::new(move || {
+            w.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let mut seen = 0;
+        assert_eq!(p.new_cursor(&mut seen), None);
+        let c = CursorImage {
+            rgba: vec![1; 16],
+            width: 2,
+            height: 2,
+            hot_x: 1,
+            hot_y: 0,
+        };
+        p.set_cursor(c.clone());
+        assert_eq!(woken.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(p.new_cursor(&mut seen), Some(c));
+        assert_eq!(p.new_cursor(&mut seen), None, "only once");
+    }
 
     fn picture(w: u32, h: u32, v: u8) -> Vec<u8> {
         vec![v; (w * h * 4) as usize]

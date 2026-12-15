@@ -7,6 +7,7 @@
 
 pub mod auth;
 pub mod keysym;
+mod tight;
 mod zrle;
 
 use std::io::{self, BufReader, Read, Write};
@@ -22,12 +23,24 @@ use num_bigint::BigUint;
 pub const DEFAULT_PORT: u16 = 5900;
 
 const SEC_NONE: u8 = 1;
+/// Classic VNC password (DES challenge, at most 8 characters). Only used when no user
+/// name is given: an account password must never go out this weakly protected.
+const SEC_VNC: u8 = 2;
 const SEC_APPLE: u8 = 30;
 
 const ENC_RAW: i32 = 0;
 const ENC_COPYRECT: i32 = 1;
+const ENC_TIGHT: i32 = 7;
 const ENC_ZRLE: i32 = 16;
+/// Tight JPEG quality 0..9 is sent as -32 + level.
+const ENC_QUALITY_8: i32 = -24;
+/// Tight zlib level 0..9 is sent as -256 + level; low = less work for the server.
+const ENC_COMPRESS_2: i32 = -254;
 const ENC_DESKTOP_SIZE: i32 = -223;
+/// The server sends the pointer shape instead of drawing it into the picture.
+const ENC_CURSOR: i32 = -239;
+/// Larger pointer shapes are refused.
+const MAX_CURSOR: u16 = 512;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {
@@ -57,7 +70,8 @@ pub enum Error {
     Rejected(String),
     #[error(
         "The target offers no login with user name and password (offered: {0:?}). \
-         On a Mac: System Settings > General > Sharing > turn on Screen Sharing."
+         On a Mac: System Settings > General > Sharing > turn on Screen Sharing. For a VNC \
+         server with only a VNC password (e.g. KDE, x11vnc), leave the user name empty."
     )]
     NoSupportedSecurity(Vec<u8>),
     #[error("The target refuses the connection: {0}")]
@@ -221,6 +235,19 @@ pub struct Update<'a> {
     pub damage: Rect,
     /// The screen size changed; `fb` has the new size and is completely new.
     pub resized: bool,
+    /// New pointer shape, to be drawn by the viewer itself.
+    pub cursor: Option<Cursor>,
+}
+
+/// The remote mouse pointer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    /// Red, green, blue, alpha (0 or 255), `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: u16,
+    pub hot_y: u16,
 }
 
 /// Counts the bytes read, for the bandwidth display.
@@ -245,6 +272,9 @@ pub struct Connection {
     fb: Framebuffer,
     inflate: Decompress,
     zbuf: Vec<u8>,
+    tight: tight::Tight,
+    /// Encodings the server used so far, logged once each.
+    seen_encodings: Vec<i32>,
 }
 
 /// Connect to `addr` ("host" or "host:port") and log in with the target's account.
@@ -315,8 +345,11 @@ fn handshake(
     }
     let mut offered = vec![0u8; n as usize];
     r.read_exact(&mut offered)?;
-    let chosen = if offered.contains(&SEC_APPLE) {
+    let vnc_password_only = username.is_empty();
+    let chosen = if offered.contains(&SEC_APPLE) && !vnc_password_only {
         SEC_APPLE
+    } else if offered.contains(&SEC_VNC) && vnc_password_only && !password.is_empty() {
+        SEC_VNC
     } else if offered.contains(&SEC_NONE) {
         SEC_NONE
     } else {
@@ -343,6 +376,10 @@ fn handshake(
         };
         let answer = auth::respond(&params, username, password, &mut rand::thread_rng())?;
         w.write_all(&answer)?;
+    } else if chosen == SEC_VNC {
+        let mut challenge = [0u8; 16];
+        r.read_exact(&mut challenge)?;
+        w.write_all(&auth::vnc_response(&challenge, password))?;
     }
 
     if read_u32(&mut r)? != 0 {
@@ -363,7 +400,24 @@ fn handshake(
     w.write_all(&[
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0,
     ])?;
-    let encodings = [ENC_ZRLE, ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE];
+    // Tight first: its JPEG mode needs much less data for busy pictures. PVNC_VNC_ENCODING=zrle
+    // puts ZRLE first, for comparing.
+    let zrle_first = std::env::var("PVNC_VNC_ENCODING").is_ok_and(|v| v == "zrle");
+    let (first, second) = if zrle_first {
+        (ENC_ZRLE, ENC_TIGHT)
+    } else {
+        (ENC_TIGHT, ENC_ZRLE)
+    };
+    let encodings = [
+        first,
+        second,
+        ENC_COPYRECT,
+        ENC_RAW,
+        ENC_DESKTOP_SIZE,
+        ENC_CURSOR,
+        ENC_QUALITY_8,
+        ENC_COMPRESS_2,
+    ];
     let mut m = vec![2, 0];
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -388,6 +442,8 @@ fn handshake(
         fb: Framebuffer::new(width, height),
         inflate: Decompress::new(true),
         zbuf: Vec::new(),
+        tight: tight::Tight::default(),
+        seen_encodings: Vec::new(),
     })
 }
 
@@ -437,11 +493,12 @@ impl Connection {
         loop {
             match read_u8(&mut self.reader)? {
                 0 => {
-                    let (damage, resized) = self.framebuffer_update()?;
+                    let (damage, resized, cursor) = self.framebuffer_update()?;
                     let go_on = on_update(Update {
                         fb: &self.fb,
                         damage,
                         resized,
+                        cursor,
                     });
                     if !go_on {
                         self.input.close();
@@ -467,7 +524,7 @@ impl Connection {
         }
     }
 
-    fn framebuffer_update(&mut self) -> Result<(Rect, bool), Error> {
+    fn framebuffer_update(&mut self) -> Result<(Rect, bool, Option<Cursor>), Error> {
         skip(&mut self.reader, 1)?;
         let n = read_u16(&mut self.reader)?;
         // Ask for the next update right away, so the server can prepare it while this
@@ -476,6 +533,7 @@ impl Connection {
             .request(true, self.fb.width(), self.fb.height())?;
         let mut damage = Rect::default();
         let mut resized = false;
+        let mut cursor = None;
         for _ in 0..n {
             let r = Rect {
                 x: read_u16(&mut self.reader)?,
@@ -496,18 +554,60 @@ impl Connection {
                 self.input.request(false, r.w, r.h)?;
                 continue;
             }
+            if enc == ENC_CURSOR {
+                cursor = Some(self.cursor(r)?);
+                continue;
+            }
             if !self.fb.contains(r) {
                 return Err(ProtocolError::OutOfBounds.into());
             }
             self.rect(r, enc)?;
             damage = damage.union(r);
         }
-        Ok((damage, resized))
+        Ok((damage, resized, cursor))
+    }
+
+    /// Pointer shape: pixels, then a bit mask (1 = visible), rows padded to bytes.
+    /// x and y of the rectangle are the hot spot.
+    fn cursor(&mut self, r: Rect) -> Result<Cursor, Error> {
+        if r.w > MAX_CURSOR || r.h > MAX_CURSOR {
+            return Err(ProtocolError::OutOfBounds.into());
+        }
+        let (w, h) = (r.w as usize, r.h as usize);
+        let mut px = vec![0u8; w * h * 4];
+        self.reader.read_exact(&mut px)?;
+        let stride = w.div_ceil(8);
+        let mut mask = vec![0u8; stride * h];
+        self.reader.read_exact(&mut mask)?;
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for row in 0..h {
+            for col in 0..w {
+                let p = &px[(row * w + col) * 4..][..4];
+                let visible = mask[row * stride + col / 8] >> (7 - col % 8) & 1 == 1;
+                // Our pixel format is B, G, R, X in memory.
+                rgba.extend_from_slice(&[p[2], p[1], p[0], if visible { 255 } else { 0 }]);
+            }
+        }
+        tracing::debug!(w, h, "VNC pointer shape");
+        Ok(Cursor {
+            rgba,
+            width: r.w,
+            height: r.h,
+            hot_x: r.x.min(r.w.saturating_sub(1)),
+            hot_y: r.y.min(r.h.saturating_sub(1)),
+        })
     }
 
     fn rect(&mut self, r: Rect, enc: i32) -> Result<(), Error> {
         let (x, y, w, h) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
+        if !self.seen_encodings.contains(&enc) {
+            self.seen_encodings.push(enc);
+            tracing::info!(encoding = enc, "VNC server uses encoding");
+        }
         match enc {
+            ENC_TIGHT => self
+                .tight
+                .decode(&mut self.reader, &mut self.fb, (x, y, w, h))?,
             ENC_RAW => {
                 let mut row = vec![0u8; w * 4];
                 for line in y..y + h {

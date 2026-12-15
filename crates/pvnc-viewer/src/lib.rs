@@ -8,7 +8,7 @@ mod gpu;
 mod keys;
 pub mod pixels;
 
-pub use pixels::{Damage, Pixels};
+pub use pixels::{CursorImage, Damage, Pixels};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -90,6 +90,13 @@ pub fn run(opts: ViewerOptions) -> Result<()> {
         builder.with_default_menu(false);
     }
     let event_loop = builder.build()?;
+    if let Source::Pixels(p) = &opts.source {
+        // The session thread wakes the window when the remote pointer changes shape.
+        let proxy = event_loop.create_proxy();
+        p.set_waker(Box::new(move || {
+            let _ = proxy.send_event(());
+        }));
+    }
     let mut app = App {
         opts: Some(opts),
         state: None,
@@ -141,6 +148,8 @@ struct State {
     swallowed: HashSet<KeyCode>,
     /// Picture source whose size can change during the session (VNC).
     pixels: Option<Arc<Pixels>>,
+    /// Generation of the remote pointer shape last applied to the window.
+    cursor_seen: u64,
 }
 
 impl State {
@@ -241,7 +250,29 @@ impl ApplicationHandler for App {
             modifiers: ModifiersState::empty(),
             swallowed: HashSet::new(),
             pixels,
+            cursor_seen: 0,
         });
+        // A pointer shape may have arrived before the window existed.
+        self.user_event(el, ());
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        let Some(st) = &mut self.state else { return };
+        let Some(p) = &st.pixels else { return };
+        let Some(c) = p.new_cursor(&mut st.cursor_seen) else {
+            return;
+        };
+        if c.rgba.is_empty() || c.width == 0 || c.height == 0 {
+            st.window.set_cursor_visible(false);
+            return;
+        }
+        match winit::window::CustomCursor::from_rgba(c.rgba, c.width, c.height, c.hot_x, c.hot_y) {
+            Ok(src) => {
+                st.window.set_cursor(el.create_custom_cursor(src));
+                st.window.set_cursor_visible(true);
+            }
+            Err(e) => tracing::debug!("pointer shape not usable: {e}"),
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {

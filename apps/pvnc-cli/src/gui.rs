@@ -211,6 +211,8 @@ struct App {
     direct_user: String,
     direct_password: String,
     direct_focus: bool,
+    /// Accept a changed Remote Desktop certificate on the next connect.
+    direct_new_cert: bool,
 }
 
 impl App {
@@ -221,6 +223,7 @@ impl App {
             direct_user: settings.direct_user.clone(),
             direct_password: String::new(),
             direct_focus: true,
+            direct_new_cert: false,
             rt,
             repaint: egui::Context::default(),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("pvnc")),
@@ -704,9 +707,8 @@ impl App {
                 }
             });
         ui.add_space(4.0);
-        let ready = !self.direct_target.trim().is_empty()
-            && !self.direct_user.trim().is_empty()
-            && !self.direct_password.is_empty();
+        // No user name: a VNC server with only a VNC password (KDE, x11vnc).
+        let ready = !self.direct_target.trim().is_empty() && !self.direct_password.is_empty();
         if ui
             .add_enabled(ready, egui::Button::new("Connect"))
             .clicked()
@@ -714,12 +716,24 @@ impl App {
         {
             self.connect_direct(ui_ctx);
         }
+        if self
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("--new-certificate"))
+        {
+            ui.checkbox(
+                &mut self.direct_new_cert,
+                "That computer was reinstalled: trust its new certificate",
+            );
+        }
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(
                 "Uses the screen sharing built into the other computer: nothing to install \
-                 there. Log in with that computer's account. On a Mac, turn on System \
-                 Settings > General > Sharing > Screen Sharing.",
+                 there. Log in with that computer's account. Turn it on there first: \
+                 Mac: System Settings > General > Sharing > Screen Sharing. Windows Pro: \
+                 Settings > System > Remote Desktop. Ubuntu: Settings > System > Remote Desktop. \
+                 VNC servers with only a VNC password (KDE, x11vnc): leave the user name empty.",
             )
             .weak(),
         );
@@ -736,6 +750,9 @@ impl App {
             "--user".into(),
             user.clone(),
         ]);
+        if std::mem::take(&mut self.direct_new_cert) {
+            args.push("--new-certificate".into());
+        }
         // The password goes through standard input, never the command line.
         let input = format!("{password}\n");
         // SAFETY: zero bytes are valid UTF-8.
