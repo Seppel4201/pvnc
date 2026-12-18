@@ -3,9 +3,12 @@
 //!
 //! The login uses the target's own account: Apple's security type 30 sends name and
 //! password encrypted (see [`auth`]). The client asks for a 32-bit BGRX pixel format and
-//! decodes ZRLE, CopyRect and Raw into a [`Framebuffer`].
+//! decodes Tight (with JPEG), ZRLE, CopyRect and Raw into a [`Framebuffer`]. The mouse
+//! pointer comes as a separate picture ([`Cursor`]), so the viewer can draw it locally
+//! without waiting for the network.
 
 pub mod auth;
+pub mod drag;
 pub mod keysym;
 mod tight;
 mod zrle;
@@ -32,14 +35,14 @@ const ENC_RAW: i32 = 0;
 const ENC_COPYRECT: i32 = 1;
 const ENC_TIGHT: i32 = 7;
 const ENC_ZRLE: i32 = 16;
-/// Tight JPEG quality 0..9 is sent as -32 + level.
-const ENC_QUALITY_8: i32 = -24;
-/// Tight zlib level 0..9 is sent as -256 + level; low = less work for the server.
-const ENC_COMPRESS_2: i32 = -254;
 const ENC_DESKTOP_SIZE: i32 = -223;
-/// The server sends the pointer shape instead of drawing it into the picture.
+/// The pointer's picture and hotspot, so the client draws it itself.
 const ENC_CURSOR: i32 = -239;
-/// Larger pointer shapes are refused.
+/// -32 + level 0..=9: JPEG quality for Tight.
+const ENC_QUALITY_0: i32 = -32;
+/// -256 + level 0..=9: zlib effort for Tight. Low = less work on the target.
+const ENC_COMPRESS_0: i32 = -256;
+/// Largest pointer picture accepted, per side.
 const MAX_CURSOR: u16 = 512;
 
 #[derive(Debug, thiserror::Error)]
@@ -56,8 +59,67 @@ pub enum ProtocolError {
     OutOfBounds,
     #[error("unknown message {0} from the server")]
     BadMessage(u8),
-    #[error("ZRLE data cannot be unpacked")]
+    #[error("picture data cannot be unpacked")]
     Inflate,
+    #[error("unknown Tight compression {0}")]
+    BadTight(u8),
+    #[error("JPEG picture cannot be decoded")]
+    Jpeg,
+    #[error("mouse pointer picture too large")]
+    BadCursor,
+}
+
+/// How the picture should travel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Ask for Tight first. Off: ZRLE only (lossless, more data, as before).
+    pub tight: bool,
+    /// JPEG quality 0..=9 for photo-like areas with Tight; `None`: lossless only.
+    pub jpeg_quality: Option<u8>,
+    /// Get the pointer as its own picture ([`Update::cursor`]) instead of drawn into
+    /// the screen. The viewer must then show it.
+    pub local_cursor: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            tight: true,
+            jpeg_quality: Some(8),
+            local_cursor: true,
+        }
+    }
+}
+
+impl Options {
+    fn encodings(&self) -> Vec<i32> {
+        let mut e = Vec::new();
+        if self.tight {
+            e.push(ENC_TIGHT);
+        }
+        e.extend([ENC_ZRLE, ENC_COPYRECT, ENC_RAW, ENC_DESKTOP_SIZE]);
+        if self.local_cursor {
+            e.push(ENC_CURSOR);
+        }
+        if self.tight {
+            if let Some(q) = self.jpeg_quality {
+                e.push(ENC_QUALITY_0 + q.min(9) as i32);
+            }
+            e.push(ENC_COMPRESS_0 + 2);
+        }
+        e
+    }
+}
+
+/// The remote mouse pointer: RGBA pixels, row by row, and the hotspot (the pixel that
+/// points). An empty picture means the pointer is hidden.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub width: u16,
+    pub height: u16,
+    pub hot_x: u16,
+    pub hot_y: u16,
+    pub rgba: Vec<u8>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -183,6 +245,14 @@ impl Framebuffer {
         }
     }
 
+    /// Copy `h` rows of `w` finished pixels (4 bytes each).
+    fn put_rows(&mut self, x: usize, y: usize, w: usize, h: usize, src: &[u8]) {
+        for row in 0..h {
+            let d = ((y + row) * self.width + x) * 4;
+            self.data[d..d + w * 4].copy_from_slice(&src[row * w * 4..(row + 1) * w * 4]);
+        }
+    }
+
     fn resize(&mut self, width: u16, height: u16) {
         *self = Framebuffer::new(width, height);
     }
@@ -193,6 +263,7 @@ impl Framebuffer {
 pub struct Input {
     stream: Arc<Mutex<TcpStream>>,
     closed: Arc<AtomicBool>,
+    drag: Arc<Mutex<drag::Tracker>>,
 }
 
 impl Input {
@@ -208,14 +279,30 @@ impl Input {
         let mut m = [5, buttons, 0, 0, 0, 0];
         m[2..4].copy_from_slice(&x.to_be_bytes());
         m[4..6].copy_from_slice(&y.to_be_bytes());
+        self.send(&m)?;
+        // Wheel "buttons" (bits 3 and up) are clicks, not a drag.
+        let refresh = self
+            .drag
+            .lock()
+            .unwrap()
+            .buttons(std::time::Instant::now(), buttons & 0b111 != 0);
+        match refresh {
+            Some(r) => self.request(false, r),
+            None => Ok(()),
+        }
+    }
+
+    fn request(&self, incremental: bool, r: Rect) -> io::Result<()> {
+        let mut m = [3, incremental as u8, 0, 0, 0, 0, 0, 0, 0, 0];
+        m[2..4].copy_from_slice(&r.x.to_be_bytes());
+        m[4..6].copy_from_slice(&r.y.to_be_bytes());
+        m[6..8].copy_from_slice(&r.w.to_be_bytes());
+        m[8..10].copy_from_slice(&r.h.to_be_bytes());
         self.send(&m)
     }
 
-    fn request(&self, incremental: bool, w: u16, h: u16) -> io::Result<()> {
-        let mut m = [3, incremental as u8, 0, 0, 0, 0, 0, 0, 0, 0];
-        m[6..8].copy_from_slice(&w.to_be_bytes());
-        m[8..10].copy_from_slice(&h.to_be_bytes());
-        self.send(&m)
+    fn request_all(&self, incremental: bool, w: u16, h: u16) -> io::Result<()> {
+        self.request(incremental, Rect { x: 0, y: 0, w, h })
     }
 
     fn send(&self, m: &[u8]) -> io::Result<()> {
@@ -235,19 +322,13 @@ pub struct Update<'a> {
     pub damage: Rect,
     /// The screen size changed; `fb` has the new size and is completely new.
     pub resized: bool,
-    /// New pointer shape, to be drawn by the viewer itself.
+    /// The pointer got a new picture.
     pub cursor: Option<Cursor>,
-}
-
-/// The remote mouse pointer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cursor {
-    /// Red, green, blue, alpha (0 or 255), `width * height * 4` bytes.
-    pub rgba: Vec<u8>,
-    pub width: u16,
-    pub height: u16,
-    pub hot_x: u16,
-    pub hot_y: u16,
+    /// Every rectangle of this update with its encoding, in the order received.
+    pub rects: &'a [(Rect, i32)],
+    /// Probably only a piece of a moved window (see [`drag`]): best shown together with
+    /// the next update, at the latest [`drag::HOLD_MAX`] after it arrived.
+    pub hold: bool,
 }
 
 /// Counts the bytes read, for the bandwidth display.
@@ -273,8 +354,10 @@ pub struct Connection {
     inflate: Decompress,
     zbuf: Vec<u8>,
     tight: tight::Tight,
-    /// Encodings the server used so far, logged once each.
-    seen_encodings: Vec<i32>,
+    /// Encodings the server has used so far, for the log.
+    seen: Vec<i32>,
+    /// The rectangles of the current update.
+    rects: Vec<(Rect, i32)>,
 }
 
 /// Connect to `addr` ("host" or "host:port") and log in with the target's account.
@@ -284,8 +367,19 @@ pub fn connect(
     password: &str,
     timeout: Duration,
 ) -> Result<Connection, Error> {
+    connect_with(addr, username, password, timeout, Options::default())
+}
+
+/// [`connect`] with a choice of how the picture travels.
+pub fn connect_with(
+    addr: &str,
+    username: &str,
+    password: &str,
+    timeout: Duration,
+    options: Options,
+) -> Result<Connection, Error> {
     let stream = open(addr, timeout)?;
-    handshake(stream, username, password, timeout)
+    handshake(stream, username, password, timeout, options)
 }
 
 fn open(addr: &str, timeout: Duration) -> Result<TcpStream, Error> {
@@ -322,11 +416,13 @@ fn handshake(
     username: &str,
     password: &str,
     timeout: Duration,
+    options: Options,
 ) -> Result<Connection, Error> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(timeout))?;
     let writer = stream.try_clone()?;
-    let mut r = BufReader::new(stream);
+    // Large updates arrive in big pieces: fewer, larger reads.
+    let mut r = BufReader::with_capacity(256 * 1024, stream);
     let mut w = writer.try_clone()?;
 
     let mut version = [0u8; 12];
@@ -400,24 +496,8 @@ fn handshake(
     w.write_all(&[
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0,
     ])?;
-    // Tight first: its JPEG mode needs much less data for busy pictures. PVNC_VNC_ENCODING=zrle
-    // puts ZRLE first, for comparing.
-    let zrle_first = std::env::var("PVNC_VNC_ENCODING").is_ok_and(|v| v == "zrle");
-    let (first, second) = if zrle_first {
-        (ENC_ZRLE, ENC_TIGHT)
-    } else {
-        (ENC_TIGHT, ENC_ZRLE)
-    };
-    let encodings = [
-        first,
-        second,
-        ENC_COPYRECT,
-        ENC_RAW,
-        ENC_DESKTOP_SIZE,
-        ENC_CURSOR,
-        ENC_QUALITY_8,
-        ENC_COMPRESS_2,
-    ];
+    let encodings = options.encodings();
+    tracing::debug!(?encodings, "VNC encodings asked for");
     let mut m = vec![2, 0];
     m.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
     for e in encodings {
@@ -430,8 +510,9 @@ fn handshake(
     let input = Input {
         stream: Arc::new(Mutex::new(writer)),
         closed: Arc::new(AtomicBool::new(false)),
+        drag: Arc::new(Mutex::new(drag::Tracker::new(drag::DragFix::from_env()))),
     };
-    input.request(false, width, height)?;
+    input.request_all(false, width, height)?;
     Ok(Connection {
         reader: Counting {
             inner: r,
@@ -442,8 +523,9 @@ fn handshake(
         fb: Framebuffer::new(width, height),
         inflate: Decompress::new(true),
         zbuf: Vec::new(),
-        tight: tight::Tight::default(),
-        seen_encodings: Vec::new(),
+        tight: tight::Tight::new(),
+        seen: Vec::new(),
+        rects: Vec::new(),
     })
 }
 
@@ -494,11 +576,25 @@ impl Connection {
             match read_u8(&mut self.reader)? {
                 0 => {
                     let (damage, resized, cursor) = self.framebuffer_update()?;
+                    let decision = self
+                        .input
+                        .drag
+                        .lock()
+                        .unwrap()
+                        .update(std::time::Instant::now(), damage);
+                    if decision != drag::Decision::default() {
+                        tracing::debug!(?decision, ?damage, "drag fix");
+                    }
+                    if let Some(r) = decision.refresh {
+                        self.input.request(false, r)?;
+                    }
                     let go_on = on_update(Update {
+                        hold: decision.hold && !resized,
                         fb: &self.fb,
                         damage,
                         resized,
                         cursor,
+                        rects: &self.rects,
                     });
                     if !go_on {
                         self.input.close();
@@ -530,10 +626,11 @@ impl Connection {
         // Ask for the next update right away, so the server can prepare it while this
         // one is decoded and shown.
         self.input
-            .request(true, self.fb.width(), self.fb.height())?;
+            .request_all(true, self.fb.width(), self.fb.height())?;
         let mut damage = Rect::default();
         let mut resized = false;
         let mut cursor = None;
+        self.rects.clear();
         for _ in 0..n {
             let r = Rect {
                 x: read_u16(&mut self.reader)?,
@@ -542,6 +639,15 @@ impl Connection {
                 h: read_u16(&mut self.reader)?,
             };
             let enc = read_u32(&mut self.reader)? as i32;
+            self.rects.push((r, enc));
+            if !self.seen.contains(&enc) {
+                self.seen.push(enc);
+                tracing::info!(encoding = enc, "VNC server uses encoding");
+            }
+            if enc == ENC_CURSOR {
+                cursor = Some(self.cursor(r)?);
+                continue;
+            }
             if enc == ENC_DESKTOP_SIZE {
                 self.fb.resize(r.w, r.h);
                 resized = true;
@@ -551,11 +657,7 @@ impl Connection {
                     w: r.w,
                     h: r.h,
                 };
-                self.input.request(false, r.w, r.h)?;
-                continue;
-            }
-            if enc == ENC_CURSOR {
-                cursor = Some(self.cursor(r)?);
+                self.input.request_all(false, r.w, r.h)?;
                 continue;
             }
             if !self.fb.contains(r) {
@@ -567,47 +669,36 @@ impl Connection {
         Ok((damage, resized, cursor))
     }
 
-    /// Pointer shape: pixels, then a bit mask (1 = visible), rows padded to bytes.
-    /// x and y of the rectangle are the hot spot.
+    /// Pointer picture in the client's pixel format, then a bit mask (1 = visible,
+    /// rows padded to whole bytes). The rectangle's position is the hotspot.
     fn cursor(&mut self, r: Rect) -> Result<Cursor, Error> {
         if r.w > MAX_CURSOR || r.h > MAX_CURSOR {
-            return Err(ProtocolError::OutOfBounds.into());
+            return Err(ProtocolError::BadCursor.into());
         }
         let (w, h) = (r.w as usize, r.h as usize);
-        let mut px = vec![0u8; w * h * 4];
-        self.reader.read_exact(&mut px)?;
+        let mut pixels = vec![0u8; w * h * 4];
+        self.reader.read_exact(&mut pixels)?;
         let stride = w.div_ceil(8);
         let mut mask = vec![0u8; stride * h];
         self.reader.read_exact(&mut mask)?;
         let mut rgba = Vec::with_capacity(w * h * 4);
-        for row in 0..h {
-            for col in 0..w {
-                let p = &px[(row * w + col) * 4..][..4];
-                let visible = mask[row * stride + col / 8] >> (7 - col % 8) & 1 == 1;
-                // Our pixel format is B, G, R, X in memory.
-                rgba.extend_from_slice(&[p[2], p[1], p[0], if visible { 255 } else { 0 }]);
-            }
+        for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (col, row) = (i % w, i / w);
+            let visible = mask[row * stride + col / 8] >> (7 - col % 8) & 1 == 1;
+            rgba.extend_from_slice(&[p[2], p[1], p[0], if visible { 255 } else { 0 }]);
         }
-        tracing::debug!(w, h, "VNC pointer shape");
         Ok(Cursor {
-            rgba,
             width: r.w,
             height: r.h,
-            hot_x: r.x.min(r.w.saturating_sub(1)),
-            hot_y: r.y.min(r.h.saturating_sub(1)),
+            hot_x: r.x,
+            hot_y: r.y,
+            rgba,
         })
     }
 
     fn rect(&mut self, r: Rect, enc: i32) -> Result<(), Error> {
         let (x, y, w, h) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
-        if !self.seen_encodings.contains(&enc) {
-            self.seen_encodings.push(enc);
-            tracing::info!(encoding = enc, "VNC server uses encoding");
-        }
         match enc {
-            ENC_TIGHT => self
-                .tight
-                .decode(&mut self.reader, &mut self.fb, (x, y, w, h))?,
             ENC_RAW => {
                 let mut row = vec![0u8; w * 4];
                 for line in y..y + h {
@@ -630,34 +721,41 @@ impl Connection {
                 let len = read_u32(&mut self.reader)? as usize;
                 let mut compressed = vec![0u8; len];
                 self.reader.read_exact(&mut compressed)?;
-                self.inflate(&compressed)?;
+                self.zbuf.clear();
+                inflate_into(&mut self.inflate, &compressed, &mut self.zbuf)?;
                 zrle::decode(&self.zbuf, &mut self.fb, x, y, w, h)?;
             }
+            ENC_TIGHT => self
+                .tight
+                .rect(&mut self.reader, &mut self.fb, x, y, w, h)?,
             other => return Err(ProtocolError::BadEncoding(other).into()),
         }
         Ok(())
     }
+}
 
-    /// Unpack one ZRLE rectangle. All rectangles share one zlib stream.
-    fn inflate(&mut self, mut input: &[u8]) -> Result<(), ProtocolError> {
-        self.zbuf.clear();
-        loop {
-            if self.zbuf.capacity() - self.zbuf.len() < 64 * 1024 {
-                self.zbuf.reserve(256 * 1024);
-            }
-            let (in0, out0) = (self.inflate.total_in(), self.zbuf.len());
-            self.inflate
-                .decompress_vec(input, &mut self.zbuf, FlushDecompress::Sync)
-                .map_err(|_| ProtocolError::Inflate)?;
-            let used = (self.inflate.total_in() - in0) as usize;
-            input = &input[used..];
-            let full = self.zbuf.len() == self.zbuf.capacity();
-            if input.is_empty() && !full {
-                return Ok(());
-            }
-            if used == 0 && self.zbuf.len() == out0 {
-                return Err(ProtocolError::Inflate);
-            }
+/// Unpack `input` from a zlib stream that continues across rectangles, appending to
+/// `out`.
+fn inflate_into(
+    z: &mut Decompress,
+    mut input: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), ProtocolError> {
+    loop {
+        if out.capacity() - out.len() < 64 * 1024 {
+            out.reserve(256 * 1024);
+        }
+        let (in0, out0) = (z.total_in(), out.len());
+        z.decompress_vec(input, out, FlushDecompress::Sync)
+            .map_err(|_| ProtocolError::Inflate)?;
+        let used = (z.total_in() - in0) as usize;
+        input = &input[used..];
+        let full = out.len() == out.capacity();
+        if input.is_empty() && !full {
+            return Ok(());
+        }
+        if used == 0 && out.len() == out0 {
+            return Err(ProtocolError::Inflate);
         }
     }
 }

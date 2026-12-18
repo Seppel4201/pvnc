@@ -1,12 +1,14 @@
 //! `pvnc`: host and viewer in one binary.
 
 mod direct;
+mod dump;
 mod gui;
 mod host;
 mod install;
 mod interactive;
 mod session;
 mod settings;
+mod sim;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -103,6 +105,9 @@ enum Cmd {
         #[arg(long)]
         new_certificate: bool,
     },
+    /// Practice target: a simulated Mac with screen sharing on this computer, with an
+    /// adjustable network, to compare viewer settings under the same conditions
+    Sim(sim::SimArgs),
     /// Test a connection without a window: measures fps, data rate, RTT and losses
     Connect {
         host: String,
@@ -168,6 +173,10 @@ fn main() -> Result<()> {
         }
         interactive::pause();
         return Ok(());
+    }
+    if let Some(Cmd::Sim(args)) = cli.cmd {
+        // No device identity needed; the window owns the main thread.
+        return sim::run(args, pvnc_viewer::KeyboardMode::default());
     }
     let ctx = load_ctx(&cli)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -348,7 +357,7 @@ async fn run(ctx: Ctx, cmd: Cmd) -> Result<()> {
             println!("Forgot “{}”.", d.name);
             Ok(())
         }
-        Cmd::View { .. } | Cmd::Direct { .. } => unreachable!("handled in main"),
+        Cmd::View { .. } | Cmd::Direct { .. } | Cmd::Sim(_) => unreachable!("handled in main"),
     }
 }
 

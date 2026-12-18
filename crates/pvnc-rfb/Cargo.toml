@@ -16,4 +16,9 @@ md-5 = "0.10"
 aes = "0.8"
 des = "0.8"
 flate2 = "1"
-zune-jpeg = "0.5.15"
+# Tight's JPEG rectangles.
+zune-jpeg = "0.5"
+zune-core = "0.5"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

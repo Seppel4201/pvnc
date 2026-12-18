@@ -16,12 +16,16 @@ use parking_lot::Mutex;
 use pvnc_proto::InputEvent;
 use pvnc_proto::input::MouseButton;
 use pvnc_rfb::{Input, keysym};
-use pvnc_viewer::{Damage, KeyboardMode, Pixels, Source, Stats, ViewerEvent, ViewerOptions};
+use pvnc_viewer::{
+    CursorImage, Damage, KeyboardMode, Pixels, Source, Stats, ViewerEvent, ViewerOptions,
+};
 
 /// How long connecting and logging in may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait for a port to answer when finding out what the target speaks.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long Remote Desktop may still answer once VNC has.
+const RDP_GRACE: Duration = Duration::from_millis(300);
 /// Desktop size asked of RDP servers; the window scales it.
 const RDP_SIZE: (u16, u16) = (1920, 1080);
 
@@ -78,6 +82,34 @@ fn host_only(addr: &str) -> &str {
     }
 }
 
+type Probe = std::io::Result<()>;
+
+/// Collect the answers of the two port probes (port, result). Once VNC (5900) has
+/// answered, Remote Desktop gets only `grace` more: Windows takes about two seconds to
+/// give up on a closed port (a Mac has 3389 closed), and that wait came with every
+/// connection. A probe without an answer counts as timed out.
+fn probe_results(
+    rx: &std::sync::mpsc::Receiver<(u16, Probe)>,
+    grace: Duration,
+    timeout: Duration,
+) -> (Probe, Probe) {
+    let (mut rdp, mut vnc) = (None, None);
+    while rdp.is_none() || vnc.is_none() {
+        let wait = if matches!(vnc, Some(Ok(()))) {
+            grace
+        } else {
+            timeout
+        };
+        match rx.recv_timeout(wait) {
+            Ok((5900, r)) => vnc = Some(r),
+            Ok((_, r)) => rdp = Some(r),
+            Err(_) => break,
+        }
+    }
+    let lost = || Err(std::io::ErrorKind::TimedOut.into());
+    (rdp.unwrap_or_else(lost), vnc.unwrap_or_else(lost))
+}
+
 /// Find out whether the target runs RDP or VNC. RDP wins when both answer: it encrypts
 /// the whole session.
 pub fn detect(addr: &str) -> Result<Protocol> {
@@ -89,23 +121,22 @@ pub fn detect(addr: &str) -> Result<Protocol> {
         });
     }
     let host = host_only(addr).to_owned();
-    let probe = |port: u16| {
-        let host = host.clone();
-        std::thread::spawn(move || -> std::io::Result<()> {
-            let sock = (host.as_str(), port)
-                .to_socket_addrs()?
-                .next()
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
-            TcpStream::connect_timeout(&sock, PROBE_TIMEOUT).map(drop)
-        })
-    };
-    let (rdp, vnc) = (probe(pvnc_rdp::DEFAULT_PORT), probe(5900));
-    let rdp = rdp
-        .join()
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
-    let vnc = vnc
-        .join()
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    for port in [pvnc_rdp::DEFAULT_PORT, 5900] {
+        let (host, tx) = (host.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let r = (host.as_str(), port)
+                .to_socket_addrs()
+                .and_then(|mut a| {
+                    a.next()
+                        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+                })
+                .and_then(|sock| TcpStream::connect_timeout(&sock, PROBE_TIMEOUT).map(drop));
+            let _ = tx.send((port, r));
+        });
+    }
+    drop(tx);
+    let (rdp, vnc) = probe_results(&rx, RDP_GRACE, PROBE_TIMEOUT + Duration::from_secs(1));
     tracing::debug!("probe {host}: rdp {rdp:?}, vnc {vnc:?}");
     match (rdp, vnc) {
         (Ok(()), _) => Ok(Protocol::Rdp),
@@ -351,9 +382,14 @@ impl RdpMapper {
     }
 }
 
-fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> Result<()> {
-    let conn =
-        pvnc_rfb::connect(addr, user, password, CONNECT_TIMEOUT).map_err(|e| explain(addr, e))?;
+pub(crate) fn view_vnc(
+    addr: &str,
+    user: &str,
+    password: &str,
+    keyboard: KeyboardMode,
+) -> Result<()> {
+    let conn = pvnc_rfb::connect_with(addr, user, password, CONNECT_TIMEOUT, vnc_options())
+        .map_err(|e| explain(addr, e))?;
     let (w, h) = (conn.width() as u32, conn.height() as u32);
     let title = format!("{} ({addr})", conn.name());
     tracing::info!("Connected to {title}, {w}x{h}");
@@ -368,31 +404,38 @@ fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> R
         let pixels = pixels.clone();
         let stats = stats.clone();
         let updates = updates.clone();
+        let bytes = bytes.clone();
+        let mut dump = crate::dump::Dumper::from_env();
         std::thread::Builder::new()
             .name("pvnc-vnc".into())
             .spawn(move || {
                 let r = conn.run(|u| {
+                    if let Some(d) = &mut dump {
+                        d.update(u.fb, u.damage, u.rects, bytes.load(Ordering::Relaxed));
+                    }
                     if let Some(c) = u.cursor {
-                        pixels.set_cursor(pvnc_viewer::CursorImage {
-                            rgba: c.rgba,
+                        pixels.set_cursor(CursorImage {
                             width: c.width,
                             height: c.height,
                             hot_x: c.hot_x,
                             hot_y: c.hot_y,
+                            rgba: c.rgba,
                         });
                     }
                     let d = u.damage;
-                    pixels.update(
-                        u.fb.width() as u32,
-                        u.fb.height() as u32,
-                        u.fb.data(),
-                        Damage {
-                            x: d.x as u32,
-                            y: d.y as u32,
-                            w: d.w as u32,
-                            h: d.h as u32,
-                        },
-                    );
+                    let damage = Damage {
+                        x: d.x as u32,
+                        y: d.y as u32,
+                        w: d.w as u32,
+                        h: d.h as u32,
+                    };
+                    let (w, h) = (u.fb.width() as u32, u.fb.height() as u32);
+                    if u.hold {
+                        // A piece of a dragged window: show it with the rest.
+                        pixels.hold(w, h, u.fb.data(), damage, pvnc_rfb::drag::HOLD_MAX);
+                    } else {
+                        pixels.update(w, h, u.fb.data(), damage);
+                    }
                     updates.fetch_add(1, Ordering::Relaxed);
                     true
                 });
@@ -424,6 +467,33 @@ fn view_vnc(addr: &str, user: &str, password: &str, keyboard: KeyboardMode) -> R
         Err(_) => anyhow::bail!("session thread crashed"),
     }
     result
+}
+
+/// How the VNC picture travels. Default: Tight with JPEG quality 8 and the pointer
+/// drawn locally. For comparisons: `PVNC_VNC_QUALITY=0..9` or `lossless`,
+/// `PVNC_VNC_ENCODING=zrle` (the earlier lossless way), `PVNC_VNC_CURSOR=remote`.
+pub(crate) fn vnc_options() -> pvnc_rfb::Options {
+    vnc_options_from(|k| std::env::var(k).ok())
+}
+
+fn vnc_options_from(var: impl Fn(&str) -> Option<String>) -> pvnc_rfb::Options {
+    let mut o = pvnc_rfb::Options::default();
+    if let Some(q) = var("PVNC_VNC_QUALITY") {
+        match q.trim() {
+            "lossless" => o.jpeg_quality = None,
+            n => match n.parse::<u8>() {
+                Ok(n) if n <= 9 => o.jpeg_quality = Some(n),
+                _ => tracing::warn!("PVNC_VNC_QUALITY={q}: expected 0..9 or lossless"),
+            },
+        }
+    }
+    if var("PVNC_VNC_ENCODING").is_some_and(|e| e.trim().eq_ignore_ascii_case("zrle")) {
+        o.tight = false;
+    }
+    if var("PVNC_VNC_CURSOR").is_some_and(|c| c.trim().eq_ignore_ascii_case("remote")) {
+        o.local_cursor = false;
+    }
+    o
 }
 
 /// Turn connection errors into something a person can act on.
@@ -621,6 +691,42 @@ impl Mapper {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_closed_remote_desktop_port_does_not_slow_down_vnc() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((5900, Ok(()))).unwrap();
+        // Remote Desktop never answers (Windows still retrying a closed port).
+        let start = Instant::now();
+        let (rdp, vnc) = probe_results(&rx, Duration::from_millis(50), Duration::from_secs(5));
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(vnc.is_ok());
+        assert_eq!(rdp.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        drop(tx);
+    }
+
+    #[test]
+    fn remote_desktop_still_wins_when_it_answers_in_time() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((5900, Ok(()))).unwrap();
+        tx.send((3389, Ok(()))).unwrap();
+        let (rdp, vnc) = probe_results(&rx, Duration::from_millis(50), Duration::from_secs(5));
+        assert!(rdp.is_ok() && vnc.is_ok());
+        // A refused VNC port waits for Remote Desktop's answer in full.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((5900, Err(std::io::ErrorKind::ConnectionRefused.into())))
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            tx.send((3389, Ok(()))).unwrap();
+        });
+        let (rdp, vnc) = probe_results(&rx, Duration::from_millis(50), Duration::from_secs(5));
+        assert!(rdp.is_ok() && vnc.is_err());
+    }
+
     #[derive(Debug, PartialEq)]
     enum Sent {
         Key(u32, bool),
@@ -645,6 +751,30 @@ mod tests {
             Arc::new(Pixels::new(1920, 1080)),
         );
         (m, log)
+    }
+
+    #[test]
+    fn vnc_options_from_the_environment() {
+        let none = vnc_options_from(|_| None);
+        assert_eq!(none, pvnc_rfb::Options::default());
+        let o = vnc_options_from(|k| match k {
+            "PVNC_VNC_QUALITY" => Some("lossless".into()),
+            "PVNC_VNC_ENCODING" => Some("ZRLE".into()),
+            "PVNC_VNC_CURSOR" => Some("remote".into()),
+            _ => None,
+        });
+        assert_eq!(
+            o,
+            pvnc_rfb::Options {
+                tight: false,
+                jpeg_quality: None,
+                local_cursor: false
+            }
+        );
+        let o = vnc_options_from(|k| (k == "PVNC_VNC_QUALITY").then(|| "5".into()));
+        assert_eq!(o.jpeg_quality, Some(5));
+        let o = vnc_options_from(|k| (k == "PVNC_VNC_QUALITY").then(|| "42".into()));
+        assert_eq!(o.jpeg_quality, Some(8), "nonsense keeps the default");
     }
 
     #[test]
