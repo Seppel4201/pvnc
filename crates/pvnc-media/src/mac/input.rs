@@ -57,7 +57,7 @@ fn post(ev: Option<CFRetained<CGEvent>>) {
 impl Injector {
     /// `display_id`: the captured display; `None` = main display.
     pub fn new(display_id: Option<u32>) -> Self {
-        let display_id = display_id.unwrap_or_else(|| CGMainDisplayID());
+        let display_id = display_id.unwrap_or_else(CGMainDisplayID);
         let b = CGDisplayBounds(display_id);
         Self {
             display_id,

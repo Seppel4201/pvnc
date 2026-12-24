@@ -374,7 +374,7 @@ impl HostStream {
     pub fn start(cfg: &StreamConfig) -> Result<(Self, mpsc::Receiver<EncodedFrame>)> {
         let content = shareable_content()?;
         let displays = unsafe { content.displays() };
-        let wanted = cfg.display_id.unwrap_or_else(|| CGMainDisplayID());
+        let wanted = cfg.display_id.unwrap_or_else(CGMainDisplayID);
         let display: Retained<SCDisplay> = displays
             .iter()
             .find(|d| unsafe { d.displayID() } == wanted)
