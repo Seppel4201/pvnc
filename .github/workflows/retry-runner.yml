@@ -1,0 +1,44 @@
+name: Retry without runner
+
+# GitHub sometimes has no free macOS runner and cancels the job after 15 minutes
+# in the queue, before any step ran. This starts such jobs again. Runs with a real
+# failure (a job that got a runner) are left alone.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          if [ -z "$jobs" ]; then
+            echo "No failed jobs."
+            exit 0
+          fi
+          for job in $jobs; do
+            messages=$(gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message')
+            if [[ "$messages" != *"not acquired by Runner"* ]]; then
+              echo "Job $job had a runner, so this is a real failure or a manual cancel. No re-run."
+              exit 0
+            fi
+          done
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "Started again: $jobs"
